@@ -1,0 +1,84 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 222 25% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 25% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 25% 12%;
+    --primary: 232 62% 50%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 14% 96%;
+    --secondary-foreground: 222 25% 16%;
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 9% 43%;
+    --accent: 230 60% 96%;
+    --accent-foreground: 232 55% 35%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 152 60% 36%;
+    --success-foreground: 0 0% 100%;
+    --warning: 36 92% 45%;
+    --warning-foreground: 0 0% 100%;
+    --border: 220 13% 90%;
+    --input: 220 13% 87%;
+    --ring: 232 62% 50%;
+    --radius: 0.5rem;
+  }
+  .dark {
+    --background: 224 18% 8%;
+    --foreground: 210 20% 94%;
+    --card: 224 16% 11%;
+    --card-foreground: 210 20% 94%;
+    --popover: 224 16% 11%;
+    --popover-foreground: 210 20% 94%;
+    --primary: 230 80% 68%;
+    --primary-foreground: 224 30% 10%;
+    --secondary: 223 14% 17%;
+    --secondary-foreground: 210 20% 94%;
+    --muted: 223 14% 15%;
+    --muted-foreground: 218 11% 64%;
+    --accent: 230 30% 20%;
+    --accent-foreground: 230 90% 85%;
+    --destructive: 0 63% 55%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 152 50% 45%;
+    --success-foreground: 0 0% 100%;
+    --warning: 38 92% 55%;
+    --warning-foreground: 224 30% 10%;
+    --border: 223 14% 20%;
+    --input: 223 14% 24%;
+    --ring: 230 80% 68%;
+  }
+  * { @apply border-border; }
+  body { @apply bg-background text-foreground antialiased; font-feature-settings: "cv11", "ss01"; }
+}
+
+/* ---------- TipTap editor ---------- */
+.manuscript .ProseMirror {
+  @apply min-h-[420px] font-serif text-[1.075rem] leading-[1.8] outline-none;
+}
+.manuscript .ProseMirror p { @apply my-3; }
+.manuscript .ProseMirror h2 { @apply mt-6 mb-2 font-serif text-2xl font-semibold; }
+.manuscript .ProseMirror h3 { @apply mt-5 mb-2 font-serif text-xl font-semibold; }
+.manuscript .ProseMirror h4 { @apply mt-4 mb-1 font-serif text-lg font-semibold; }
+.manuscript .ProseMirror ul { @apply my-3 list-disc pl-6; }
+.manuscript .ProseMirror ol { @apply my-3 list-decimal pl-6; }
+.manuscript .ProseMirror blockquote { @apply my-4 border-l-4 border-primary/40 pl-4 italic text-muted-foreground; }
+.manuscript .ProseMirror a { @apply text-primary underline underline-offset-2; }
+.manuscript .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  @apply pointer-events-none float-left h-0 text-muted-foreground;
+}
+.citation,
+.manuscript span[data-cite] {
+  @apply mx-0.5 inline-flex cursor-default items-center rounded bg-accent px-1 py-px font-sans text-[0.78em] font-medium text-accent-foreground ring-1 ring-primary/20 align-baseline;
+}
+.manuscript .ProseMirror-selectednode.citation,
+.manuscript span[data-cite].ProseMirror-selectednode { @apply ring-2 ring-primary; }
+.placeholder-mark { @apply rounded bg-warning/20 px-1 font-medium text-warning ring-1 ring-warning/40; }
+.prose-preview { @apply prose prose-sm max-w-none dark:prose-invert prose-headings:font-serif; }

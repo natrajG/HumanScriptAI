@@ -1,0 +1,12 @@
+{"id": "ref-01", "title": "Deep learning", "authors": ["Yann LeCun", "Yoshua Bengio", "Geoffrey Hinton"], "year": 2015, "doi": "10.1038/nature14539", "expected": "verified"}
+{"id": "ref-02", "title": "Deep Residual Learning for Image Recognition", "authors": ["Kaiming He", "Xiangyu Zhang", "Shaoqing Ren", "Jian Sun"], "year": 2016, "doi": "10.1109/CVPR.2016.90", "expected": "verified"}
+{"id": "ref-03", "title": "Long Short-Term Memory", "authors": ["Sepp Hochreiter", "Jürgen Schmidhuber"], "year": 1997, "doi": "10.1162/neco.1997.9.8.1735", "expected": "verified"}
+{"id": "ref-04", "title": "Mastering the game of Go with deep neural networks and tree search", "authors": ["David Silver", "Aja Huang"], "year": 2016, "doi": "10.1038/nature16961", "expected": "verified"}
+{"id": "ref-05", "title": "ImageNet classification with deep convolutional neural networks", "authors": ["Alex Krizhevsky", "Ilya Sutskever", "Geoffrey E. Hinton"], "year": 2017, "doi": "10.1145/3065386", "expected": "verified"}
+{"id": "ref-06", "title": "Long Short-Term Memory", "authors": ["Sepp Hochreiter", "Jürgen Schmidhuber"], "year": 2003, "doi": "10.1162/neco.1997.9.8.1735", "expected": "mismatch", "corruption": "wrong year"}
+{"id": "ref-07", "title": "Deep learning", "authors": ["Alice Fabricated", "Bob Invented"], "year": 2015, "doi": "10.1038/nature14539", "expected": "suspicious", "corruption": "authors replaced"}
+{"id": "ref-08", "title": "Transformer Networks for Quantum Agriculture Forecasting", "authors": ["Kaiming He"], "year": 2016, "doi": "10.1109/CVPR.2016.90", "expected": "suspicious", "corruption": "title does not belong to DOI"}
+{"id": "ref-09", "title": "A Unified Theory of Neural Citation Graphs", "authors": ["Jane Doe"], "year": 2021, "doi": "10.5555/hsai.fabricated.2021.0042", "expected": "not_found", "corruption": "fabricated DOI"}
+{"id": "ref-10", "title": "Self-Verifying Retrieval Models for Hyperbolic Peer Review Synthesis", "authors": ["John Placeholder"], "year": 2022, "doi": null, "expected": "not_found", "corruption": "fabricated, no DOI"}
+{"id": "ref-11", "title": "Deep Residual Learning for Image Recognition", "authors": ["Kaiming He", "Xiangyu Zhang", "Shaoqing Ren", "Jian Sun"], "year": 2016, "doi": null, "expected": "verified", "note": "title-search path"}
+{"id": "ref-12", "title": "Future Systems for Neural Reasoning", "authors": ["A. Nonymous"], "year": 2999, "doi": null, "expected": "suspicious", "corruption": "impossible year"}

@@ -1,0 +1,140 @@
+"""Cost/quality/latency-aware model routing with fallback, retries and cost accounting."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+
+from app.core.config import settings
+from app.core.logging import get_logger
+from app.services.llm.base import LLMError, LLMProvider, LLMRequest, LLMResponse, StreamResult, Tier
+from app.services.llm.providers import build_providers
+
+log = get_logger(__name__)
+
+_PAID_ORDER = ("openai", "groq", "anthropic", "gemini", "compat")
+
+
+def _parse_pricing(spec: str) -> dict[str, tuple[float, float]]:
+    out: dict[str, tuple[float, float]] = {}
+    for item in spec.split(";"):
+        if "=" not in item:
+            continue
+        model, prices = item.split("=", 1)
+        try:
+            inp, outp = (float(x) for x in prices.split("/"))
+        except ValueError:
+            continue
+        out[model.strip()] = (inp, outp)
+    return out
+
+
+PRICING = _parse_pricing(settings.model_pricing)
+
+
+def estimate_cost(provider: LLMProvider, model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    if provider.is_local:
+        return 0.0
+    inp, outp = PRICING.get(model, (0.0, 0.0))
+    return round((prompt_tokens * inp + completion_tokens * outp) / 1_000_000, 6)
+
+
+@dataclass
+class Candidate:
+    provider: LLMProvider
+    model: str
+
+
+class ModelRouter:
+    def __init__(self, providers: dict[str, LLMProvider] | None = None):
+        self.providers = providers if providers is not None else build_providers()
+
+    def candidates(self, tier: Tier, allow_paid: bool, prefer_paid: bool = False) -> list[Candidate]:
+        local: list[Candidate] = []
+        for name in ("ollama",):
+            p = self.providers.get(name)
+            if p and p.configured() and (m := p.model_for(tier)):
+                local.append(Candidate(p, m))
+        paid: list[Candidate] = []
+        if allow_paid and settings.llm_routing_policy != "local_only":
+            for name in _PAID_ORDER:
+                p = self.providers.get(name)
+                if p and p.configured() and (m := p.model_for(tier)):
+                    paid.append(Candidate(p, m))
+        if (settings.llm_routing_policy == "quality_first" and tier == "heavy") or (prefer_paid and paid):
+            ordered = paid + local
+        elif settings.llm_allow_paid_fallback or settings.llm_routing_policy == "quality_first":
+            ordered = local + paid
+        else:
+            ordered = local or paid
+        if not ordered:
+            raise LLMError("No LLM provider configured", retryable=False)
+        return ordered
+
+    async def complete(self, req: LLMRequest, *, allow_paid: bool = False) -> LLMResponse:
+        last: Exception | None = None
+        for cand in self.candidates(req.tier, allow_paid, req.prefer_paid):
+            for attempt in range(settings.llm_max_retries + 1):
+                try:
+                    resp = await cand.provider.complete(req, cand.model)
+                    if req.json_mode:
+                        resp.json()  # validate; raises LLMError (retryable) if malformed
+                    resp.cost_usd = estimate_cost(cand.provider, cand.model, resp.usage.prompt_tokens,
+                                                  resp.usage.completion_tokens)
+                    return resp
+                except LLMError as e:
+                    last = e
+                    log.warning("llm_call_failed", provider=cand.provider.name, model=cand.model,
+                                attempt=attempt, error=str(e)[:200])
+                    if not e.retryable:
+                        break
+                    await asyncio.sleep(min(2**attempt, 8))
+        raise LLMError(f"All LLM candidates failed: {last}", retryable=False)
+
+    async def stream(self, req: LLMRequest, *, allow_paid: bool = False,
+                     result_holder: list[StreamResult] | None = None) -> AsyncIterator[str]:
+        """Streams tokens. Falls back to the next candidate only if nothing was emitted yet."""
+        last: Exception | None = None
+        for cand in self.candidates(req.tier, allow_paid, req.prefer_paid):
+            result = StreamResult(cand.provider.name, cand.model)
+            emitted = False
+            try:
+                async for chunk in cand.provider.stream(req, cand.model, result):
+                    emitted = True
+                    yield chunk
+                if result_holder is not None:
+                    result_holder.append(result)
+                return
+            except LLMError as e:
+                last = e
+                log.warning("llm_stream_failed", provider=cand.provider.name, error=str(e)[:200])
+                if emitted:
+                    raise
+        raise LLMError(f"All LLM candidates failed: {last}", retryable=False)
+
+    async def status(self) -> list[dict]:
+        out = []
+        for name, p in self.providers.items():
+            healthy = await p.health() if p.configured() else False
+            out.append({
+                "provider": name, "configured": p.configured(), "healthy": healthy, "local": p.is_local,
+                "models": {t: p.model_for(t) for t in ("light", "standard", "heavy")} if p.configured() else {},
+            })
+        return out
+
+
+_router: ModelRouter | None = None
+
+
+def get_router() -> ModelRouter:
+    global _router
+    if _router is None:
+        _router = ModelRouter()
+    return _router
+
+
+def set_router(router: ModelRouter | None) -> None:
+    """Used by tests and worker bootstrap."""
+    global _router
+    _router = router

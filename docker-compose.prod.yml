@@ -1,0 +1,22 @@
+# Production overrides for AWS Lightsail behind shared techprep-caddy-1.
+services:
+  api:
+    environment:
+      CORS_ORIGINS: '["https://humanscriptai.interviewassistant.in"]'
+
+  worker:
+    environment:
+      WORKER_CONCURRENCY: "1"
+
+  nginx:
+    ports: !override
+      - "127.0.0.1:${HTTP_PORT:-8580}:80"
+    networks:
+      default: {}
+      techprep_internal:
+        aliases:
+          - humanscriptai-nginx
+
+networks:
+  techprep_internal:
+    external: true
