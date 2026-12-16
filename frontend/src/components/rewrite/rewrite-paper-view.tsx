@@ -279,7 +279,11 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
               <ul className="space-y-1">{tips.map((x, i) => <li key={i}>• {x.t} <span className="text-muted-foreground">({x.who})</span></li>)}</ul>
             </div>
           )}
-          {job.status === "done" && <Button size="sm" variant="outline" onClick={recheck} loading={checking}>Re-check</Button>}
+          {job.status === "done" && (
+            <Button size="sm" variant="outline" onClick={recheck} loading={checking} title="Revises this section to address the issues/suggestions above, then re-scores it.">
+              Improve &amp; re-check
+            </Button>
+          )}
         </div>
       </div>
     </details>

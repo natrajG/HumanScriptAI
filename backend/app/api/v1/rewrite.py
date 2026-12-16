@@ -81,11 +81,28 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
     if job["status"] not in ("done", "error"):
         raise HTTPException(409, "Wait until the rewrite has finished")
     sm = request.app.state.sessionmaker
+    sec = job["sections"][index]
+    ctx = AIContext(user_id=uuid.UUID(job["user_id"]), project_id=None, agent="academic_quality_reviewer",
+                    task="rewrite_validation", allow_paid=True)
     async with sm() as db:
-        paid_ok = await _paid_allowed(db, AIContext(user_id=uuid.UUID(job["user_id"]), project_id=None,
-                                                    agent="academic_quality_reviewer", task="rewrite_validation",
-                                                    allow_paid=True))
-    await pr.validate_section(sm, job, job["sections"][index], paid_ok)
+        paid_ok = await _paid_allowed(db, ctx)
+        if paid_ok and pr.collect_review_feedback(sec):
+            # A previous review already left concrete feedback on this exact text: address it before re-scoring,
+            # so "Re-check" actually improves the section instead of just re-grading the same words.
+            from app.services.ai import complete
+
+            async def complete_fn(req):
+                resp, _entry = await complete(db, ctx, req)
+                await db.commit()
+                return resp
+
+            improved = await pr.improve_section(complete_fn, sec, job["mode"])
+            if improved:
+                text, model = improved
+                sec["rewritten"] = text
+                if model not in job["models"]:
+                    job["models"].append(model)
+    await pr.validate_section(sm, job, sec, paid_ok)
     await pr.save_job(job)
     return pr.public_job(job)
 

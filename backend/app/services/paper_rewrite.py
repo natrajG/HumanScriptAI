@@ -267,7 +267,8 @@ def _lost(original: str, revised: str) -> tuple[list[str], list[str]]:
 PRIOR_CONTEXT_WORDS = 400
 
 
-def build_request(text: str, mode: str, strict_note: str | None = None, prior_context: str | None = None) -> LLMRequest:
+def build_request(text: str, mode: str, strict_note: str | None = None, prior_context: str | None = None,
+                  feedback: str | None = None) -> LLMRequest:
     user = (f"{prompts.voice_instructions(None)}\n\nTask: {HUMANIZE_GOALS.get(mode, HUMANIZE_GOALS['full'])}\n"
             "Hard rules: keep every citation marker such as [1], [2], [3]-[5] exactly as written and attached to "
             "the same claim; keep every number, unit, equation symbol and technical term; do not add facts; keep "
@@ -277,6 +278,10 @@ def build_request(text: str, mode: str, strict_note: str | None = None, prior_co
     if prior_context:
         user += ("\n\nEarlier text already written in this paper (do NOT repeat its claims or restate them "
                   f"in different words):\n\"\"\"\n{prior_context}\n\"\"\"")
+    if feedback:
+        user += ("\n\nIndependent reviewers scored the CURRENT version below and raised these specific points. "
+                  "Revise to address every one of them without changing facts, numbers or citations:\n"
+                  f"{feedback}")
     user += f"\n\nPASSAGE:\n\"\"\"\n{text}\n\"\"\"\n\nReturn only the rewritten passage."
     words = len(text.split())
     return LLMRequest(messages=[Message("system", prompts.REFINER), Message("user", user)], tier="standard",
@@ -301,6 +306,40 @@ async def rewrite_chunk(complete_fn, text: str, mode: str,
     if nums:
         return revised, f"Check number(s): {', '.join(nums)}", model
     return revised, None, model
+
+
+def collect_review_feedback(sec: dict) -> list[str]:
+    """De-duplicated issues/suggestions from the last multi-model quality review of a section."""
+    q = sec.get("quality") or {}
+    items: list[str] = []
+    for r in q.get("reviewers", []) or []:
+        if "error" in r:
+            continue
+        items.extend(r.get("issues") or [])
+        items.extend(r.get("suggestions") or [])
+    seen: set[str] = set()
+    out: list[str] = []
+    for it in items:
+        key = it.strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(it.strip())
+    return out
+
+
+async def improve_section(complete_fn, sec: dict, mode: str) -> tuple[str, str] | None:
+    """Revise a section's current rewritten text using its own reviewers' feedback. Returns None if there is no
+    actionable feedback, or if the revision would drop citations/numbers/content (original is kept untouched)."""
+    feedback = collect_review_feedback(sec)
+    if not feedback:
+        return None
+    text = sec["rewritten"] or sec["original"]
+    resp = await complete_fn(build_request(text, mode, feedback="\n".join(f"- {f}" for f in feedback)))
+    revised = _clean_output(resp.text)
+    nums, cites = _lost(text, revised)
+    if cites or len(nums) > 1 or len(revised.split()) < 0.5 * len(text.split()):
+        return None
+    return revised, f"{resp.provider}:{resp.model}"
 
 
 async def validate_section(sessionmaker, job: dict, sec: dict, paid_ok: bool) -> None:

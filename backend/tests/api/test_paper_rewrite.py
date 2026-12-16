@@ -71,3 +71,22 @@ async def test_rewrite_job_end_to_end(client):
     assert "I. Introduction" in txt and "very" not in txt.split("References")[0]
     other = await register(client, email="other@example.org")
     assert (await client.get(f"/api/v1/rewrite/jobs/{job_id}", headers=other)).status_code == 404
+
+
+async def test_recheck_improves_section_using_prior_feedback(client, fake_llm):
+    h = await register(client, email="recheck@example.org")
+    files = {"file": ("paper.txt", PAPER.encode(), "text/plain")}
+    r = await client.post("/api/v1/rewrite/jobs", files=files, data={"mode": "full"}, headers=h)
+    job_id = r.json()["id"]
+    job = (await client.get(f"/api/v1/rewrite/jobs/{job_id}", headers=h)).json()
+    # The section already has an "ok" quality review with issues/suggestions from the initial run_rewrite pass.
+    assert job["sections"][1]["quality"]["status"] == "ok"
+    before_calls = len(fake_llm.calls)
+    v = await client.post(f"/api/v1/rewrite/jobs/{job_id}/sections/1/validate", headers=h)
+    assert v.status_code == 200
+    section = v.json()["sections"][1]
+    assert section["quality"]["status"] == "ok"
+    # Re-check must do an extra improvement pass (addressing the prior review's issues/suggestions) before
+    # re-scoring, not just re-run the same review on unchanged text: a plain re-score alone is 1 reviewer call.
+    assert len(fake_llm.calls) - before_calls > 1
+    assert any(c.task == "paper_rewrite" for c in fake_llm.calls[before_calls:])

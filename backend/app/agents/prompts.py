@@ -82,6 +82,17 @@ Sentence-opener rule (checked mechanically, not optional):
 - Keep sentences under 40 words; split long sentences at natural clause boundaries instead of rewording them
   into one long sentence.
 
+Flow rule (this is judged separately from clarity — a passage can be clear but still read as a list of
+disconnected facts):
+- Consecutive sentences should connect logically: each new sentence should pick up a word, quantity or idea
+  from the sentence before it (an entity, a measurement, a consequence) rather than starting a new, unrelated
+  thought. Avoid runs of short, flat, subject-verb-object sentences with no connective tissue between them.
+- Vary sentence length and structure within a paragraph (mix short and longer sentences) instead of making
+  every sentence roughly the same length and shape.
+- Within one paragraph, do not switch between more than one logical connective style (e.g. alternating
+  "Because X, Y" / "X leads to Y" / "X, so Y") — pick one and keep paragraph rhythm steady, varying wording
+  only, not the sentence-joining pattern itself.
+
 Idea-repetition rule:
 - If "Earlier text already written" is supplied (it may come from earlier in this section, or from earlier
   sections of the same paper), treat it as already said. Do not restate any claim it already makes, even in
