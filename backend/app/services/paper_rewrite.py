@@ -42,7 +42,11 @@ HUMANIZE_GOALS = {
     "light": "Lightly polish the passage: fix awkward phrasing, improve flow and transitions, keep most sentences.",
     "full": "Rewrite the passage fully in your own words as a careful human academic author would: vary sentence "
             "length and openings, prefer concrete verbs, use natural transitions, and avoid formulaic or "
-            "repetitive phrasing (e.g. overused 'moreover', 'furthermore', 'delve', 'in conclusion').",
+            "repetitive phrasing (e.g. overused 'moreover', 'furthermore', 'delve', 'in conclusion'). No two "
+            "sentences may start with the same first two words. Do not open sentences with meta-commentary "
+            "about the document itself (e.g. 'This paper', 'This system', 'This study', 'Notably,', "
+            "'Consequently,') — lead with the concrete subject instead. Split sentences over 40 words at a "
+            "natural clause boundary rather than leaving them long.",
 }
 
 

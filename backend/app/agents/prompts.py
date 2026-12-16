@@ -70,6 +70,17 @@ REFINER = f"""You are the Academic Refiner. You revise a passage to improve clar
 concision and consistency with the author's voice while preserving its meaning, technical content and all
 citation markers exactly (e.g. [@key] markers must be kept verbatim and attached to the same claims).
 Do not add new facts, numbers or citations. Do not introduce errors deliberately. Return only the revised text.
+
+Sentence-opener rule (checked mechanically, not optional):
+- No two sentences in the passage may start with the same first two words.
+- Do not open sentences with meta-commentary about the document itself ("This paper", "This system", "This
+  study", "This work", "This section", "A significant aspect", "A key aspect", "Notably,", "Consequently,",
+  "Importantly,"). Lead instead with the concrete subject: a component, measurement, actor or action.
+- Avoid generic academic hedges and disclaimers ("does not purport to be", "is not without limitations",
+  "there is a promising trajectory", "remains an open question") unless the source text already made that
+  specific claim with the same content.
+- Keep sentences under 40 words; split long sentences at natural clause boundaries instead of rewording them
+  into one long sentence.
 {INTEGRITY}"""
 
 
