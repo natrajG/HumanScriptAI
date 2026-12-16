@@ -10,11 +10,17 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const hydrated = useAuthStore((s) => s.hydrated);
   const authed = useAuthStore((s) => Boolean(s.accessToken || s.refreshToken));
+  const isLoggingOut = useAuthStore((s) => s.isLoggingOut);
   const me = useMe(hydrated && authed);
 
   useEffect(() => {
-    if (hydrated && !authed) router.replace(`/login?next=${encodeURIComponent(pathname || "/dashboard")}`);
-  }, [hydrated, authed, pathname, router]);
+    // Skip the login redirect during an intentional sign-out: that flow
+    // navigates to the home page itself, and this effect would otherwise
+    // win the race and send the user to /login?next=... instead.
+    if (hydrated && !authed && !isLoggingOut) {
+      router.replace(`/login?next=${encodeURIComponent(pathname || "/dashboard")}`);
+    }
+  }, [hydrated, authed, isLoggingOut, pathname, router]);
 
   if (!hydrated || !authed || (me.isPending && !useAuthStore.getState().user)) {
     return (
