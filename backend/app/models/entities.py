@@ -108,6 +108,12 @@ class BillingPayment(UUIDPk, Timestamps, Base):
     currency: Mapped[str] = mapped_column(String(3), default="USD")
     amount_usd: Mapped[float] = mapped_column(Numeric(10, 2, asdecimal=False), default=0)
     amount_minor: Mapped[int] = mapped_column(Integer, default=0)
+    # Currency/amount actually charged via the gateway (e.g. INR, when the USD plan price
+    # is converted for an India-settlement-only Razorpay account) and the live USD->INR
+    # rate used for that conversion, kept for audit/reconciliation.
+    charge_currency: Mapped[str] = mapped_column(String(3), default="USD")
+    amount_charged: Mapped[float] = mapped_column(Numeric(12, 2, asdecimal=False), default=0)
+    fx_rate_usd_to_inr: Mapped[float] = mapped_column(Numeric(10, 4, asdecimal=False), default=1)
     status: Mapped[str] = mapped_column(String(20), default="created", index=True)  # created|paid|failed
     provider_order_id: Mapped[str] = mapped_column(String(80))
     provider_payment_id: Mapped[str | None] = mapped_column(String(80))

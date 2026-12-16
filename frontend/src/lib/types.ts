@@ -708,6 +708,8 @@ export interface RazorpayOrderOut {
   key_id: string;
   plan_key: string;
   billing_cycle: string;
+  amount_usd: number;
+  fx_rate_usd_to_inr: number;
 }
 
 export interface RazorpayVerifyIn {
@@ -730,6 +732,9 @@ export interface BillingSummaryOut {
     plan_key: string;
     billing_cycle: string;
     amount_usd: number;
+    charge_currency: string;
+    amount_charged: number;
+    fx_rate_usd_to_inr: number;
     status: string;
     created_at: ISODate;
   }>;

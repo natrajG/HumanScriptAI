@@ -101,6 +101,15 @@ class Settings(BaseSettings):
     free_trial_monthly_quota: int = 5_000_000
     razorpay_key_id: str | None = None
     razorpay_key_secret: str | None = None
+    # Live Razorpay accounts for Indian merchants settle in INR only (no international
+    # payments) unless RBI/Razorpay has explicitly enabled cross-border settlement.
+    # Plans are priced/displayed in USD, but the actual charge is converted to this
+    # currency using a live USD->INR rate fetched at order-creation time.
+    razorpay_settlement_currency: str = "INR"
+    fx_rate_provider_url: str = "https://open.er-api.com/v6/latest/USD"
+    fx_rate_http_timeout_s: float = 8.0
+    # Used only if the live FX lookup fails and no prior successful rate is cached in memory.
+    fx_rate_fallback_usd_inr: float = 83.0
     app_base_url: str = "http://localhost:8580"
     google_client_id: str | None = None
     google_client_secret: str | None = None

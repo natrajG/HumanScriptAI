@@ -9,11 +9,19 @@ import { Logo } from "@/components/common/logo";
 export const metadata: Metadata = { title: "Demo video" };
 
 const CHAPTERS = [
-  "Sign in and open Rewrite My Paper",
-  "Upload the paper PDF and choose Full rewrite",
-  "Sections are detected and rewritten with live progress",
-  "Original vs rewritten, side by side, per section",
-  "Download the complete rewritten paper (DOCX / PDF / TXT)",
+  "Dashboard overview after sign-in",
+  "Start a New Research Paper with the project wizard",
+  "Project created: an 8-stage workflow from draft to export",
+  "Literature Discovery finds and ranks real sources",
+  "Outline & Plan generates a problem statement and research questions",
+  "Writing Workspace drafts sections with cited AI proposals",
+  "Quality Review checks the draft before submission",
+  "Export Center produces IEEE / ACM / APA formatted output",
+  "Rewrite My Paper: upload and rewrite an existing paper",
+  "Live section-by-section rewrite progress",
+  "Side-by-side comparison and download (DOCX / PDF / TXT)",
+  "Assess Document: writing-indicator and academic-quality reports",
+  "Settings and account management",
 ];
 
 export default function DemoPage() {
@@ -21,12 +29,12 @@ export default function DemoPage() {
     <PageContainer className="max-w-5xl">
       <Link href="/" aria-label="HumanScriptAI home" className="inline-flex"><Logo /></Link>
       <PageHeader
-        title="Demo: rewrite a research paper"
-        description="A real screen recording of HumanScriptAI rewriting an uploaded paper. No sign-in needed to watch."
+        title="Demo: full product walkthrough"
+        description="A narrated, real screen recording of HumanScriptAI: from the dashboard, through a New Research Paper (literature discovery, outline, AI writing, quality review, export), to the Rewrite My Paper and Assess Document flows. No sign-in needed to watch."
       />
       <Card className="overflow-hidden">
         <CardContent className="p-0">
-          <video src="/demo/rewrite-demo.mp4" poster="/demo/rewrite-demo-poster.png" controls autoPlay muted playsInline
+          <video src="/demo/rewrite-demo.mp4" poster="/demo/rewrite-demo-poster.png" controls playsInline
             className="w-full bg-black" data-testid="demo-video" />
         </CardContent>
       </Card>

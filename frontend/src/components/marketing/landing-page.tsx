@@ -60,6 +60,9 @@ export function LandingPage() {
     const order = await createOrder.mutateAsync({ plan_key: plan.plan_key, billing_cycle: cycle });
     await ensureRazorpayScript();
     if (!window.Razorpay) throw new Error("Razorpay SDK unavailable");
+    if (order.currency !== "USD") {
+      toast.info(`Charging ₹${(order.amount_minor / 100).toFixed(2)} (live rate: $1 = ₹${order.fx_rate_usd_to_inr.toFixed(2)})`);
+    }
     const rz = new window.Razorpay({
       key: order.key_id,
       amount: order.amount_minor,
@@ -110,11 +113,11 @@ export function LandingPage() {
         </div>
         <Card className="overflow-hidden">
           <CardHeader className="pb-3">
-            <CardTitle>Demo: upload → rewrite → download</CardTitle>
-            <CardDescription>A real recording of a paper being rewritten in HumanScriptAI. No sign-in needed to watch.</CardDescription>
+            <CardTitle>Demo: full product walkthrough</CardTitle>
+            <CardDescription>A narrated screen recording covering the whole product—dashboard, new paper, literature, writing, quality, export, rewrite, and assess. No sign-in needed to watch.</CardDescription>
           </CardHeader>
           <CardContent>
-            <video src="/demo/rewrite-demo.mp4" poster="/demo/rewrite-demo-poster.png" controls muted playsInline preload="metadata"
+            <video src="/demo/rewrite-demo.mp4" poster="/demo/rewrite-demo-poster.png" controls playsInline preload="metadata"
               className="w-full rounded-md border bg-black" />
           </CardContent>
         </Card>

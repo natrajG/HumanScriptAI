@@ -261,6 +261,9 @@ function PricingCard() {
         });
       }
       if (!window.Razorpay) throw new Error("Razorpay SDK unavailable");
+      if (order.currency !== "USD") {
+        toast.info(`Charging ₹${(order.amount_minor / 100).toFixed(2)} (live rate: $1 = ₹${order.fx_rate_usd_to_inr.toFixed(2)})`);
+      }
       const rz = new window.Razorpay({
         key: order.key_id,
         amount: order.amount_minor,

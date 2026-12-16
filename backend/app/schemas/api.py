@@ -605,6 +605,8 @@ class RazorpayOrderOut(BaseModel):
     key_id: str
     plan_key: str
     billing_cycle: str
+    amount_usd: float
+    fx_rate_usd_to_inr: float
 
 
 class RazorpayVerifyIn(BaseModel):

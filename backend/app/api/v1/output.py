@@ -41,6 +41,7 @@ from app.services.export.exporters import EXPORTERS
 from app.services.export.templates import TEMPLATES, get_template
 from app.services.jobs import ai_disclosure_text, build_paper_doc
 from app.services.llm.router import get_router
+from app.services.payments.fx import get_usd_to_inr_rate
 from app.services.payments.razorpay import create_order, new_receipt, verify_signature
 from app.services.payments.razorpay import is_configured as razorpay_configured
 
@@ -140,7 +141,8 @@ async def billing_summary(user: User = Depends(current_user), db: AsyncSession =
         "payment_gateway": {"provider": "razorpay", "enabled": razorpay_configured()},
         "recent_payments": [{
             "id": str(p.id), "plan_key": p.plan_key, "billing_cycle": p.billing_cycle, "amount_usd": p.amount_usd,
-            "status": p.status, "created_at": p.created_at,
+            "charge_currency": p.charge_currency, "amount_charged": p.amount_charged,
+            "fx_rate_usd_to_inr": p.fx_rate_usd_to_inr, "status": p.status, "created_at": p.created_at,
         } for p in recent],
     }
 
@@ -156,16 +158,29 @@ async def billing_create_razorpay_order(body: RazorpayOrderIn, user: User = Depe
     if plan is None:
         raise HTTPException(404, "Plan not found")
     price = plan.yearly_price_usd if body.billing_cycle == "yearly" else plan.monthly_price_usd
-    amount = float(price or 0)
-    if amount <= 0:
+    amount_usd = float(price or 0)
+    if amount_usd <= 0:
         raise HTTPException(400, "Selected plan does not require payment")
-    amount_minor = int(Decimal(str(amount * 100)).quantize(Decimal("1")))
+
+    # Indian live Razorpay accounts settle in INR only (no cross-border settlement)
+    # unless explicitly enabled, so the USD plan price is converted to INR using a
+    # live exchange rate fetched fresh for every order (never a cached/stale rate).
+    charge_currency = settings.razorpay_settlement_currency or plan.currency
+    if charge_currency != plan.currency:
+        fx_rate = await get_usd_to_inr_rate()
+        amount_charged = round(amount_usd * fx_rate, 2)
+    else:
+        fx_rate = 1.0
+        amount_charged = amount_usd
+    amount_minor = int(Decimal(str(amount_charged * 100)).quantize(Decimal("1")))
+
     receipt = new_receipt()
     order = await create_order(
         amount_minor=amount_minor,
-        currency=plan.currency,
+        currency=charge_currency,
         receipt=receipt,
-        notes={"user_id": str(user.id), "plan_key": plan.plan_key, "billing_cycle": body.billing_cycle},
+        notes={"user_id": str(user.id), "plan_key": plan.plan_key, "billing_cycle": body.billing_cycle,
+               "amount_usd": str(amount_usd), "fx_rate_usd_to_inr": str(fx_rate)},
     )
     sub = await db.scalar(select(Subscription).where(Subscription.user_id == user.id))
     payment = BillingPayment(
@@ -175,8 +190,11 @@ async def billing_create_razorpay_order(body: RazorpayOrderIn, user: User = Depe
         plan_key=plan.plan_key,
         billing_cycle=body.billing_cycle,
         currency=plan.currency,
-        amount_usd=amount,
+        amount_usd=amount_usd,
         amount_minor=amount_minor,
+        charge_currency=charge_currency,
+        amount_charged=amount_charged,
+        fx_rate_usd_to_inr=fx_rate,
         status="created",
         provider_order_id=order["id"],
         provider_payload=order,
@@ -184,8 +202,9 @@ async def billing_create_razorpay_order(body: RazorpayOrderIn, user: User = Depe
     db.add(payment)
     await db.commit()
     return RazorpayOrderOut(
-        order_id=order["id"], amount_minor=amount_minor, currency=plan.currency, key_id=settings.razorpay_key_id or "",
-        plan_key=plan.plan_key, billing_cycle=body.billing_cycle,
+        order_id=order["id"], amount_minor=amount_minor, currency=charge_currency,
+        key_id=settings.razorpay_key_id or "", plan_key=plan.plan_key, billing_cycle=body.billing_cycle,
+        amount_usd=amount_usd, fx_rate_usd_to_inr=fx_rate,
     )
 
 
