@@ -32,8 +32,8 @@ export function UserMenu() {
           destructive
           className="gap-2"
           onSelect={() => {
-            useAuthStore.getState().setLoggingOut(true);
-            logout.mutate(undefined, { onSettled: () => router.replace("/") });
+            logout();
+            router.replace("/");
           }}
         >
           <LogOut aria-hidden /> Sign out

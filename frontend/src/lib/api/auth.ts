@@ -55,18 +55,24 @@ export function useRegister() {
   });
 }
 
+/**
+ * Returns a plain callback (not a mutation) so sign-out is fully synchronous:
+ * the auth store is cleared and the caller can navigate away in the very
+ * same tick. The server-side token revocation call is fire-and-forget,
+ * which avoids gating navigation on React Query's mutation callback chain
+ * (qc.clear() below removes the mutation from the cache, which otherwise
+ * unreliably prevented any onSettled/onSuccess passed to mutate() from
+ * firing at all).
+ */
 export function useLogout() {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async () => {
-      const rt = useAuthStore.getState().refreshToken;
-      if (rt) await authApi.logout(rt).catch(() => undefined);
-    },
-    onSettled: () => {
-      useAuthStore.getState().clear();
-      qc.clear();
-    },
-  });
+  return () => {
+    const rt = useAuthStore.getState().refreshToken;
+    useAuthStore.getState().setLoggingOut(true);
+    useAuthStore.getState().clear();
+    qc.clear();
+    if (rt) void authApi.logout(rt).catch(() => undefined);
+  };
 }
 
 export function useUpdateMe() {
