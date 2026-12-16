@@ -31,7 +31,7 @@ export function UserMenu() {
         <DropdownMenuItem
           destructive
           className="gap-2"
-          onSelect={() => logout.mutate(undefined, { onSettled: () => router.replace("/") })}
+          onSelect={() => logout.mutate(undefined, { onSettled: () => { window.location.href = "/"; } })}
         >
           <LogOut aria-hidden /> Sign out
         </DropdownMenuItem>
