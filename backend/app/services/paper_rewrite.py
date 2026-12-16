@@ -263,13 +263,20 @@ def _lost(original: str, revised: str) -> tuple[list[str], list[str]]:
     return lost_nums, lost_cites
 
 
-def build_request(text: str, mode: str, strict_note: str | None = None) -> LLMRequest:
+# How much of the already-rewritten part of a section to show as "don't repeat this" context for later chunks.
+PRIOR_CONTEXT_WORDS = 400
+
+
+def build_request(text: str, mode: str, strict_note: str | None = None, prior_context: str | None = None) -> LLMRequest:
     user = (f"{prompts.voice_instructions(None)}\n\nTask: {HUMANIZE_GOALS.get(mode, HUMANIZE_GOALS['full'])}\n"
             "Hard rules: keep every citation marker such as [1], [2], [3]-[5] exactly as written and attached to "
             "the same claim; keep every number, unit, equation symbol and technical term; do not add facts; keep "
             "paragraph breaks; keep lines that start with '### ' unchanged (they are sub-headings).")
     if strict_note:
         user += f"\nYour previous attempt dropped these items, which MUST appear in the output: {strict_note}"
+    if prior_context:
+        user += ("\n\nEarlier text already written in this paper (do NOT repeat its claims or restate them "
+                  f"in different words):\n\"\"\"\n{prior_context}\n\"\"\"")
     user += f"\n\nPASSAGE:\n\"\"\"\n{text}\n\"\"\"\n\nReturn only the rewritten passage."
     words = len(text.split())
     return LLMRequest(messages=[Message("system", prompts.REFINER), Message("user", user)], tier="standard",
@@ -277,14 +284,15 @@ def build_request(text: str, mode: str, strict_note: str | None = None) -> LLMRe
                       task="paper_rewrite", prefer_paid=True)
 
 
-async def rewrite_chunk(complete_fn, text: str, mode: str) -> tuple[str, str | None, str]:
+async def rewrite_chunk(complete_fn, text: str, mode: str,
+                        prior_context: str | None = None) -> tuple[str, str | None, str]:
     """Returns (text, note, model). Falls back to the original if numbers/citations cannot be preserved."""
-    resp = await complete_fn(build_request(text, mode))
+    resp = await complete_fn(build_request(text, mode, prior_context=prior_context))
     revised = _clean_output(resp.text)
     model = f"{resp.provider}:{resp.model}"
     nums, cites = _lost(text, revised)
     if nums or cites:
-        resp = await complete_fn(build_request(text, mode, ", ".join(cites + nums)))
+        resp = await complete_fn(build_request(text, mode, ", ".join(cites + nums), prior_context=prior_context))
         revised = _clean_output(resp.text)
         model = f"{resp.provider}:{resp.model}"
         nums, cites = _lost(text, revised)
@@ -348,6 +356,7 @@ async def run_rewrite(sessionmaker, job_id: str) -> None:
                 await db.commit()
                 return resp
 
+            prior_text = ""
             for sec in job["sections"]:
                 if sec["verbatim"]:
                     continue
@@ -355,15 +364,20 @@ async def run_rewrite(sessionmaker, job_id: str) -> None:
                 await save_job(job)
                 for ch in sec["chunks"]:
                     if ch["status"] == "done":
+                        prior_text = (prior_text + "\n\n" + (ch["rewritten"] or ch["original"])).strip()
                         continue
+                    prior_context = (" ".join(prior_text.split()[-PRIOR_CONTEXT_WORDS:]) if prior_text else None)
                     try:
-                        text, note, model = await rewrite_chunk(complete_fn, ch["original"], job["mode"])
+                        text, note, model = await rewrite_chunk(complete_fn, ch["original"], job["mode"],
+                                                                 prior_context)
                         ch.update(rewritten=text, note=note, status="done")
                         if model not in job["models"]:
                             job["models"].append(model)
                     except LLMError as e:
-                        ch.update(rewritten=ch["original"], note=f"Kept original: AI error ({str(e)[:120]})",
+                        text = ch["original"]
+                        ch.update(rewritten=text, note=f"Kept original: AI error ({str(e)[:120]})",
                                   status="done")
+                    prior_text = (prior_text + "\n\n" + text).strip()
                     job["progress"]["done"] += 1
                     await save_job(job)
                 sec["rewritten"] = "\n\n".join(c["rewritten"] or c["original"] for c in sec["chunks"])

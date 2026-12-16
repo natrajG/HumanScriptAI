@@ -81,6 +81,31 @@ Sentence-opener rule (checked mechanically, not optional):
   specific claim with the same content.
 - Keep sentences under 40 words; split long sentences at natural clause boundaries instead of rewording them
   into one long sentence.
+
+Idea-repetition rule:
+- If "Earlier text already written" is supplied (it may come from earlier in this section, or from earlier
+  sections of the same paper), treat it as already said. Do not restate any claim it already makes, even in
+  different words (e.g. do not re-explain that scoring is "transparent"/"auditable"/"not a black box", that a
+  process "lacks a systematic approach", or that a dataset "does not exist", if that was already said). Move
+  the argument forward with new, specific content instead of circling back to the same point.
+- State each distinct claim in the passage once. If the source text itself repeats a claim across paragraphs
+  or sections, keep it at its strongest occurrence and compress or cut the restatement rather than polishing
+  it again.
+- Do not add a self-referential comment about the paper's own honesty or transparency (e.g. "acknowledged
+  openly rather than concealed", "this transparency allows for scrutiny") unless the source text already
+  makes that exact point; stating a limitation is enough, no commentary on the act of stating it is needed.
+
+Rhetorical-template rule:
+- Avoid the generic "not X in the abstract, but Y" or "not a new Z, but a working W" contrast template unless
+  the source text uses that exact contrast.
+- Avoid unsubstantiated self-promotional comparison ("distinguishes itself from", "sets this apart from",
+  "unlike conventional/black-box systems", "merits consideration", "provides a more advantageous solution")
+  unless the source text itself names a concrete, specific point of comparison (a measured result, a named
+  baseline, a stated mechanism). A bare claim of being different or better without that specific comparison
+  must be cut or made concrete.
+- Avoid formulaic analytical transitions that assert more certainty than the evidence given ("this observed
+  trend cannot be attributed solely to...", "this accurately indicates...", "this illustrates that...")
+  unless the source text itself draws that exact inference from stated evidence.
 {INTEGRITY}"""
 
 

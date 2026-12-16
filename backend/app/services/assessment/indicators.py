@@ -7,6 +7,16 @@ from typing import Protocol
 from app.services.quality.metrics import mattr, sentences, words
 
 VERSION = "writing-patterns-1"
+# Curated, low-false-positive list of formulaic/self-promotional academic phrases flagged repeatedly by
+# manual review of rewritten papers (e.g. unsubstantiated "this is different/better" claims, over-explained
+# transparency/limitation disclaimers). Counting these is a measurement, not an authorship judgement.
+GENERIC_ACADEMIC_PHRASES = [
+    "distinguishes itself", "sets this apart", "merits consideration", "not merely a matter of",
+    "acknowledged openly rather than concealed", "comprehensive pipeline", "promising trajectory",
+    "a significant aspect", "a key aspect", "does not purport to be", "is not without limitations",
+    "remains an open question", "black-box", "black box", "provides a more advantageous solution",
+    "contribution lies not in", "in essence,", "cannot be attributed solely to",
+]
 LIMITATION = (
     "Experimental writing-pattern measurements, not proof of authorship. No representative independent "
     "evaluation or calibration is available. Human and AI-assisted writing can share these patterns. "
@@ -28,6 +38,8 @@ MODEL_CARD = {
         "lexical_diversity": "Moving-average type-token ratio, window 50.",
         "repeated_fourgram_share": "Repeated four-gram occurrences beyond first / all four-grams.",
         "repeated_opening_share": "Sentence first-two-word repeats beyond first / sentence count.",
+        "overused_phrase_rate": "Occurrences of a curated formulaic/self-promotional academic phrase list, "
+                                 "per 1000 words.",
     },
 }
 
@@ -38,11 +50,14 @@ def extract_features(text: str) -> dict[str, float]:
     lengths = [len(s) for s in sents if s]
     grams = Counter(tuple(tokens[i : i + 4]) for i in range(max(0, len(tokens) - 3)))
     openings = Counter(tuple(w.lower() for w in s[:2]) for s in sents if len(s) >= 2)
+    lower = text.lower()
+    phrase_hits = sum(lower.count(p) for p in GENERIC_ACADEMIC_PHRASES)
     return {
         "sentence_length_cv": round(statistics.pstdev(lengths) / statistics.mean(lengths), 4) if lengths else 0,
         "lexical_diversity": round(mattr(tokens), 4),
         "repeated_fourgram_share": round(sum(v - 1 for v in grams.values()) / max(1, sum(grams.values())), 4),
         "repeated_opening_share": round(sum(v - 1 for v in openings.values()) / max(1, sum(openings.values())), 4),
+        "overused_phrase_rate": round(phrase_hits * 1000 / max(1, len(tokens)), 4),
     }
 
 
