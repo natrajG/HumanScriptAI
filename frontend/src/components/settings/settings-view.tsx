@@ -272,14 +272,29 @@ function PricingCard() {
         description: `${planName} (${cycle})`,
         order_id: order.order_id,
         prefill: { email: me?.email, name: me?.full_name },
-        handler: async (resp: Record<string, string>) => {
-          await verify.mutateAsync({
-            razorpay_order_id: resp.razorpay_order_id,
-            razorpay_payment_id: resp.razorpay_payment_id,
-            razorpay_signature: resp.razorpay_signature,
-          });
-          toast.success(`Subscription activated: ${planName}`);
+        modal: {
+          // Fires when the user closes the checkout without paying.
+          ondismiss: () => toast.info("Payment cancelled. No charge was made."),
         },
+        handler: async (resp: Record<string, string>) => {
+          try {
+            await verify.mutateAsync({
+              razorpay_order_id: resp.razorpay_order_id,
+              razorpay_payment_id: resp.razorpay_payment_id,
+              razorpay_signature: resp.razorpay_signature,
+            });
+            toast.success(`Subscription activated: ${planName}`);
+            // Send the user back to their workspace automatically once payment
+            // is confirmed, instead of leaving them on the settings page.
+            window.location.href = "/dashboard";
+          } catch (err) {
+            toast.error(`Payment received but activation failed: ${errorMessage(err)}. Contact support with your payment ID ${resp.razorpay_payment_id}.`);
+          }
+        },
+      });
+      rz.on("payment.failed", (resp: unknown) => {
+        const description = (resp as { error?: { description?: string } })?.error?.description;
+        toast.error(`Payment failed: ${description || "please try again."}`);
       });
       rz.open();
     } catch (err) {

@@ -6,6 +6,7 @@ import { BookOpen, ClipboardCheck, Cpu, FileText, GraduationCap, PenLine, Shield
 import { toast } from "sonner";
 import { useMe } from "@/lib/api/auth";
 import { usePricing, useRazorpayCreateOrder, useRazorpayVerify } from "@/lib/api/output";
+import { errorMessage } from "@/lib/api-client";
 import { useAuthStore } from "@/stores/auth";
 import type { PricingPlanOut } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
@@ -18,7 +19,10 @@ type BillingCycle = "monthly" | "yearly";
 
 declare global {
   interface Window {
-    Razorpay?: new (opts: Record<string, unknown>) => { open: () => void };
+    Razorpay?: new (opts: Record<string, unknown>) => {
+      open: () => void;
+      on: (event: string, handler: (resp: unknown) => void) => void;
+    };
   }
 }
 
@@ -57,31 +61,47 @@ export function LandingPage() {
       window.location.href = "/dashboard";
       return;
     }
-    const order = await createOrder.mutateAsync({ plan_key: plan.plan_key, billing_cycle: cycle });
-    await ensureRazorpayScript();
-    if (!window.Razorpay) throw new Error("Razorpay SDK unavailable");
-    if (order.currency !== "USD") {
-      toast.info(`Charging ₹${(order.amount_minor / 100).toFixed(2)} (live rate: $1 = ₹${order.fx_rate_usd_to_inr.toFixed(2)})`);
+    try {
+      const order = await createOrder.mutateAsync({ plan_key: plan.plan_key, billing_cycle: cycle });
+      await ensureRazorpayScript();
+      if (!window.Razorpay) throw new Error("Razorpay SDK unavailable");
+      if (order.currency !== "USD") {
+        toast.info(`Charging ₹${(order.amount_minor / 100).toFixed(2)} (live rate: $1 = ₹${order.fx_rate_usd_to_inr.toFixed(2)})`);
+      }
+      const rz = new window.Razorpay({
+        key: order.key_id,
+        amount: order.amount_minor,
+        currency: order.currency,
+        name: "HumanScriptAI",
+        description: `${plan.name} (${cycle})`,
+        order_id: order.order_id,
+        prefill: { email: me.data?.email, name: me.data?.full_name },
+        modal: {
+          // Fires when the user closes the checkout without paying.
+          ondismiss: () => toast.info("Payment cancelled. No charge was made."),
+        },
+        handler: async (resp: Record<string, string>) => {
+          try {
+            await verify.mutateAsync({
+              razorpay_order_id: resp.razorpay_order_id,
+              razorpay_payment_id: resp.razorpay_payment_id,
+              razorpay_signature: resp.razorpay_signature,
+            });
+            toast.success(`Plan upgraded to ${plan.name}`);
+            window.location.href = "/dashboard";
+          } catch (err) {
+            toast.error(`Payment received but activation failed: ${errorMessage(err)}. Contact support with your payment ID ${resp.razorpay_payment_id}.`);
+          }
+        },
+      });
+      rz.on("payment.failed", (resp: unknown) => {
+        const description = (resp as { error?: { description?: string } })?.error?.description;
+        toast.error(`Payment failed: ${description || "please try again."}`);
+      });
+      rz.open();
+    } catch (err) {
+      toast.error(errorMessage(err));
     }
-    const rz = new window.Razorpay({
-      key: order.key_id,
-      amount: order.amount_minor,
-      currency: order.currency,
-      name: "HumanScriptAI",
-      description: `${plan.name} (${cycle})`,
-      order_id: order.order_id,
-      prefill: { email: me.data?.email, name: me.data?.full_name },
-      handler: async (resp: Record<string, string>) => {
-        await verify.mutateAsync({
-          razorpay_order_id: resp.razorpay_order_id,
-          razorpay_payment_id: resp.razorpay_payment_id,
-          razorpay_signature: resp.razorpay_signature,
-        });
-        toast.success(`Plan upgraded to ${plan.name}`);
-        window.location.href = "/dashboard";
-      },
-    });
-    rz.open();
   };
 
   return (
