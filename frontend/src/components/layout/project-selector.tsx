@@ -22,9 +22,14 @@ export function ProjectSelector() {
     if (routeId && routeId !== currentId) setCurrent(routeId);
   }, [routeId, currentId, setCurrent]);
 
+  // Only auto-clear a stale remembered project when we're not actively on a
+  // project route — otherwise this would fight with the effect above (which
+  // keeps setting currentId back to routeId) and loop forever when routeId
+  // refers to a project that doesn't exist (e.g. a deep link to a deleted
+  // or invalid project id).
   useEffect(() => {
-    if (projects && currentId && !projects.some((p) => p.id === currentId)) setCurrent(null);
-  }, [projects, currentId, setCurrent]);
+    if (!routeId && projects && currentId && !projects.some((p) => p.id === currentId)) setCurrent(null);
+  }, [routeId, projects, currentId, setCurrent]);
 
   const current = projects?.find((p) => p.id === (routeId ?? currentId));
 
