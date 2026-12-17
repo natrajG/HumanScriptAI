@@ -137,13 +137,20 @@ export function useBillingSummary(enabled = true) {
 }
 
 export function useRazorpayCreateOrder() {
-  return useMutation({ mutationFn: outputApi.razorpayCreateOrder });
+  // Both call sites wrap this in their own try/catch and show a toast, so
+  // the generic global mutation-error toast would otherwise duplicate it.
+  return useMutation({ mutationFn: outputApi.razorpayCreateOrder, meta: { silent: true } });
 }
 
 export function useRazorpayVerify() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: outputApi.razorpayVerify,
+    // Both call sites (landing page, settings) show their own richer error
+    // toast (including the payment ID for support) when verification fails
+    // after a successful charge, so the generic global mutation-error toast
+    // would otherwise duplicate the message.
+    meta: { silent: true },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.usage });
       qc.invalidateQueries({ queryKey: qk.billingSummary });
