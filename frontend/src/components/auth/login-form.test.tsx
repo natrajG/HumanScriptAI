@@ -22,10 +22,13 @@ describe("LoginForm", () => {
   it("shows validation errors and does not submit when empty", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     renderForm();
+    // The form fetches available auth providers (e.g. Google SSO) on mount;
+    // only the login submission itself must be skipped for an empty form.
+    fetchSpy.mockClear();
     await userEvent.click(screen.getByRole("button", { name: /sign in/i }));
     expect(await screen.findByText("Email is required")).toBeInTheDocument();
     expect(screen.getByText("Password is required")).toBeInTheDocument();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalledWith("/api/v1/auth/login", expect.anything());
     fetchSpy.mockRestore();
   });
 
