@@ -2,6 +2,7 @@ import { AuthGuard } from "@/components/auth/auth-guard";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
 import { SubscriptionBanner } from "@/components/layout/subscription-banner";
+import { UpgradeModal } from "@/components/layout/upgrade-modal";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -14,6 +15,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <main id="main" className="flex-1">{children}</main>
         </div>
       </div>
+      <UpgradeModal />
     </AuthGuard>
   );
 }
