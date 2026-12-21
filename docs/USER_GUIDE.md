@@ -68,7 +68,7 @@ You can watch the rewrite demonstration without signing in at `/demo`. The publi
 
 1. Choose **Rewrite My Paper** from the sidebar.
 2. Upload a **PDF, TXT or MD** file using the file picker or drop area. The current screen accepts text-based papers up to **15,000 words**.
-3. Choose **Full rewrite** to re-express the prose, or **Light polish** for smaller wording and flow changes.
+3. Choose **Full rewrite** to re-express the prose, or **Light polish** for smaller wording and flow changes. Full rewrite checks for copied or nearly identical wording and retries once. If neither attempt produces a sufficiently different draft that passes preservation checks, the original passage stays in the download and the section is flagged for review. Wording overlap is not a measure of authorship.
 4. Click **Rewrite my paper**. The tool extracts text, identifies sections and processes the paper in chunks.
 5. Follow the progress until rewriting completes. This is a whole-paper workflow, not merely an abstract generator.
 6. Compare the original and rewritten content side by side, section by section. Check that the extracted title, author information, section boundaries and references are correct.
@@ -212,6 +212,8 @@ These reviews are assistance, not peer review, scientific certification or publi
 It measures sentence-length variation, lexical diversity, repeated phrases and repeated sentence openings. Document measurements require at least **200 eligible English words**; paragraph measurements require at least **80 words**.
 
 The current result is **Indeterminate (experimental)**, not a calibrated AI-authorship probability. Short or unsupported-language inputs receive an explanation of non-assessability. Passage highlighting is navigation, not proof of AI authorship.
+
+**Quick browser check:** Open **AI Writing Detector** (`/ai-detector`) and paste English prose (up to 10,000 words and 200,000 characters), or choose **Check writing patterns** on a completed rewrite to load its editable sections. The check runs in your browser without creating an assessment snapshot. Select a sentence for evidence, use **Edit** to revise and check again, or **Copy report** to share the flagged passages. The percentage counts sentences matching at least one rule, not the likelihood that AI wrote the text. Repeated openings or endings, shared four-word phrases, stock expressions, similar sentence lengths and long lists can occur naturally, particularly in technical documents.
 
 ### What the Academic Quality report checks
 

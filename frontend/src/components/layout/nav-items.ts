@@ -1,6 +1,6 @@
 import {
   BookOpen, ClipboardCheck, FileText, FileOutput, FilePlus2, FolderKanban, LayoutDashboard, Library, PenLine, Settings,
-  type LucideIcon,
+  ScanText, type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
@@ -14,6 +14,7 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { label: "Dashboard", icon: LayoutDashboard, href: "/dashboard" },
   { label: "Rewrite My Paper", icon: FileText, href: "/rewrite" },
+  { label: "AI Writing Detector", icon: ScanText, href: "/ai-detector" },
   { label: "Assess Document", icon: ClipboardCheck, href: "/assessments" },
   { label: "My Research Projects", icon: FolderKanban, href: "/projects" },
   { label: "New Research Paper", icon: FilePlus2, href: "/projects/new" },

@@ -15,6 +15,7 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 from app.core.logging import get_logger
 from app.services.cache import get_redis
@@ -53,8 +54,12 @@ example into a definite obligation, or an instruction into a claim. Return only 
 
 HUMANIZE_GOALS = {
     "light": "Lightly polish the passage: fix awkward phrasing, improve flow and transitions, keep most sentences.",
-    "full": "Rewrite for natural expression and clarity. Restructure awkward sentences, split dense ideas and "
-            "remove needless repetition. Keep wording that already works. Read the result for rhythm and voice.",
+    "full": "Write each paragraph afresh from its meaning, not by editing the source word by word. "
+            "Identify what the reader needs to know or do, then build a new sentence structure around it. "
+            "Turn indirect explanations into direct questions or instructions where appropriate. "
+            "For example, instead of 'The question asks whether a permit is necessary before work begins', "
+            "write 'Do you need a permit before you start work?' Keep every detail, including examples. "
+            "Use plain, idiomatic language. Do not copy whole passages or just swap synonyms.",
 }
 
 
@@ -389,6 +394,32 @@ def _preservation_issues(original: str, revised: str) -> list[str]:
 PRIOR_CONTEXT_WORDS = 400
 
 
+def _too_similar(original: str, revised: str) -> bool:
+    """Detect copying, not authorship. Exclude protected headings, citations and numbers."""
+    def prose(text: str) -> list[list[str]]:
+        text = re.sub(r"(?m)^### .+$", "", text)
+        return [words for p in _CITE_RE.sub("", text).casefold().split("\n\n")
+                if (words := re.findall(r"[^\W\d_]+", p))]
+
+    def copied(a: list[str], b: list[str]) -> bool:
+        if not a:
+            return False
+        if a == b:
+            return True
+        return len(a) >= 10 and SequenceMatcher(None, a, b).ratio() >= 0.80
+
+    before, after = prose(original), prose(revised)
+    if len(before) == len(after) == 1:
+        return copied(before[0], after[0])
+    if len(before) == len(after) and any(copied(a, b) for a, b in zip(before, after, strict=True) if len(a) >= 10):
+        return True
+    return copied([w for p in before for w in p], [w for p in after for w in p])
+
+
+_RECAST = ("The last draft followed the source too closely. Start again from the facts. Change the sentence "
+           "structure and focus, not just individual words. Keep technical terms and qualifications intact.")
+
+
 def build_request(text: str, mode: str, strict_note: str | None = None, prior_context: str | None = None,
                   feedback: str | None = None, *, title: str = "", heading: str = "") -> LLMRequest:
     user = (f"Document: {title[:200]}\nSection or cell: {heading[:250]}\n"
@@ -413,13 +444,18 @@ def build_request(text: str, mode: str, strict_note: str | None = None, prior_co
 async def rewrite_chunk(complete_fn, text: str, mode: str, prior_context: str | None = None, *,
                         title: str = "", heading: str = "") -> tuple[str, str | None, str]:
     note = None
+    feedback = None
     for _ in range(2):
-        resp = await complete_fn(build_request(text, mode, note, prior_context, title=title, heading=heading))
+        resp = await complete_fn(build_request(text, mode, note, prior_context, feedback, title=title, heading=heading))
         revised = _clean_output(resp.text)
         model = f"{resp.provider}:{resp.model}"
         note = ", ".join(_preservation_issues(text, revised))
-        if not note:
+        if mode == "full" and _too_similar(text, revised):
+            feedback = _RECAST
+        elif not note:
             return revised, None, model
+    if not note:
+        return text, "Kept original: both attempts failed to produce a sufficiently different, faithful rewrite.", model
     return text, f"Kept original: could not preserve {note}.", model
 
 
@@ -446,6 +482,8 @@ async def improve_section(complete_fn, sec: dict, mode: str, title: str = "") ->
     """Revise a section's current rewritten text using its own reviewers' feedback. Returns None if there is no
     actionable feedback, or if the revision would drop citations/numbers/content (original is kept untouched)."""
     feedback = collect_review_feedback(sec)
+    if mode == "full" and not sec.get("edited") and _too_similar(sec["original"], sec["rewritten"]):
+        feedback.append(_RECAST)
     if not feedback and (sec.get("quality") or {}).get("passed") is not False:
         return None
     text = sec["rewritten"] if sec.get("edited") else sec["original"]
@@ -456,7 +494,8 @@ async def improve_section(complete_fn, sec: dict, mode: str, title: str = "") ->
         comments += f"\nDraft to improve (the PASSAGE is authoritative):\n{sec['rewritten']}"
     resp = await complete_fn(build_request(text, mode, feedback=comments, title=title, heading=sec["heading"]))
     revised = _clean_output(resp.text)
-    if len(revised) > 9000 or _preservation_issues(text, revised) or revised == sec["rewritten"]:
+    if (len(revised) > 9000 or _preservation_issues(text, revised) or revised == sec["rewritten"]
+            or (mode == "full" and not sec.get("edited") and _too_similar(text, revised))):
         return None
     return revised, f"{resp.provider}:{resp.model}"
 
@@ -471,6 +510,8 @@ async def validate_section(sessionmaker, job: dict, sec: dict, paid_ok: bool) ->
         sec["quality"] = await rv.review_section(sessionmaker, uuid.UUID(job["user_id"]), sec["heading"],
                                                  sec["original"], sec["rewritten"] or sec["original"], providers,
                                                  title=job["title"])
+        if sec["quality"]["status"] == "ok" and sec.get("kept_original"):
+            sec["quality"]["passed"] = False
     job["quality"] = rv.summarize(job["sections"])
 
 
@@ -579,6 +620,8 @@ async def run_rewrite(sessionmaker, job_id: str) -> None:
                     job["progress"]["done"] += 1
                     await save_job(job)
                 sec["rewritten"] = "\n\n".join(c["rewritten"] or c["original"] for c in sec["chunks"])
+                if job["mode"] == "full" and any(c["note"] for c in sec["chunks"]):
+                    sec["kept_original"] = True
                 sec["status"] = "done"
                 await save_job(job)
             paid_ok = await _paid_allowed(db, ctx)

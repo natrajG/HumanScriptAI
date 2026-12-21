@@ -91,8 +91,7 @@ function UploadStep({ onCreated }: { onCreated: (job: RewriteJob) => void }) {
       <CardHeader>
         <CardTitle className="text-base">1. Upload your paper</CardTitle>
         <CardDescription>
-          PDF (text-based, not scanned), TXT or MD, up to 15,000 words. Your paper is split into its sections, every
-          section is rewritten, and you download the complete rewritten paper as DOCX, PDF or TXT.
+          Upload a text-based PDF, TXT or MD file of up to 15,000 words. Review each section and download as DOCX, PDF or TXT.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -185,7 +184,7 @@ function DownloadBar({ job }: { job: RewriteJob }) {
         <div className="mr-auto">
           <div className="flex items-center gap-2 font-medium">
             {done ? <CheckCircle2 className="h-4 w-4 text-success" /> : <Loader2 className="h-4 w-4 animate-spin" />}
-            {done ? "3. Your rewritten paper is ready" : "Download (available when rewriting finishes)"}
+            {done ? (job.sections.some(s => s.kept_original) ? "3. Review unchanged passages before downloading" : "3. Your rewritten paper is ready") : "Download (available when rewriting finishes)"}
           </div>
           <div className="text-xs text-muted-foreground">Includes title, authors, all sections and your original references.</div>
         </div>
@@ -200,6 +199,9 @@ function DownloadBar({ job }: { job: RewriteJob }) {
         </Button>
         {done && <Button asChild variant="outline">
           <Link href={`/assessments?rewrite=${job.id}`}>Assess output</Link>
+        </Button>}
+        {done && <Button asChild variant="outline">
+          <Link href={`/ai-detector?rewrite=${job.id}`}>Check writing patterns</Link>
         </Button>}
       </CardContent>
     </Card>
@@ -339,7 +341,7 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
   const [draft, setDraft] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const rewritten = sectionText(section);
-  const notes = section.chunks.map((c) => c.note).filter((n): n is string => !!n);
+  const notes = section.edited || section.auto_revised ? [] : section.chunks.map((c) => c.note).filter((n): n is string => !!n);
   const doneChunks = section.chunks.filter((c) => c.status === "done").length;
 
   const save = async () => {
@@ -365,7 +367,11 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
           <Badge variant="muted">Kept unchanged</Badge>
         ) : section.status === "done" ? (
           <>
-            <Badge variant="success">Rewritten{section.edited ? " · edited" : section.auto_revised ? " · revised after review" : ""}</Badge>
+            {section.kept_original ? (
+              <Badge variant="outline">{section.original === rewritten ? "Original retained" : "Partly rewritten"}</Badge>
+            ) : (
+              <Badge variant="success">Rewritten{section.edited ? " · edited" : section.auto_revised ? " · revised after review" : ""}</Badge>
+            )}
             {section.quality?.status === "ok" && (
               <Badge variant={section.quality.passed ? "success" : "outline"}>
                 <ShieldCheck className="mr-1 h-3 w-3" /> {section.quality.score}/100
@@ -396,7 +402,7 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
             <div className="max-h-[420px] overflow-y-auto pr-2"><Paragraphs text={section.original} muted /></div>
           </div>
           <div className="rounded-md border border-primary/30 bg-primary/[0.03] p-4">
-            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-primary">Rewritten (human output)</div>
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-primary">Current draft</div>
             {editing ? (
               <div className="space-y-2">
                 <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} className="min-h-[360px] text-sm" />
@@ -518,7 +524,7 @@ export function RewritePaperView() {
     <PageContainer>
       <PageHeader
         title="Rewrite my paper"
-        description="Upload your existing paper → every section is rewritten into natural, human-sounding academic text → review side by side → download the complete rewritten paper."
+        description="Rewrite for your audience, compare the draft with your original and review any passages that stayed unchanged."
       />
       <div className="space-y-5">
         {jobId ? <JobView jobId={jobId} onReset={reset} /> : <UploadStep onCreated={setJob} />}

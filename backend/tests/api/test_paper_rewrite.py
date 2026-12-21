@@ -175,7 +175,59 @@ async def test_pdf_layout_survives_rewrite_and_edits(client):
     assert f"Security\t{edited}\nDays\t30" in (await download("txt")).getvalue().decode()
 
 
-async def test_rewrite_job_end_to_end(client):
+async def test_full_rewrite_recasts_near_copy_but_light_polish_keeps_it():
+    original = ("What does the question mean? It asks whether you must follow privacy laws or security rules "
+                "when collecting, storing, using, or sharing information about participants (for example, "
+                "names, email addresses, contact details, survey answers, or research data).")
+    near = ("What does the question mean? It inquires if you are required to follow privacy laws or security "
+            "rules when collecting, storing, using, or sharing information about participants, such as names, "
+            "email addresses, contact details, survey answers, or research data.")
+    fresh = ("Which privacy laws or security rules must you follow when you collect, store, use or share "
+             "participant information? Think about the research data and survey answers you handle, as well "
+             "as names, email addresses and other contact details.")
+    calls = []
+
+    async def generate(req):
+        calls.append(req)
+        return SimpleNamespace(text=near if len(calls) == 1 else fresh, provider="test", model="test")
+
+    result, note, _ = await rewrite_chunk(generate, original, "full")
+    assert result == fresh and note is None and len(calls) == 2
+    assert "followed the source too closely" in calls[-1].messages[-1].content
+    calls.clear()
+    result, note, _ = await rewrite_chunk(generate, original, "light")
+    assert result == near and note is None and len(calls) == 1
+
+
+async def test_unchanged_prose_cannot_pass_full_rewrite(client, fake_llm):
+    original = ("Explain what data is collected, why it is needed, how it will be used, who may access it, "
+                "and how long it will be kept. Obtain consent or identify another valid legal basis where required.")
+    headers = await register(client)
+    files = {"file": ("privacy.txt", f"Privacy\nIntroduction\n{original}".encode(), "text/plain")}
+    created = await client.post("/api/v1/rewrite/jobs", files=files, headers=headers)
+    url = "/api/v1/rewrite/jobs/" + created.json()["id"]
+    job = (await client.get(url, headers=headers)).json()
+    section = job["sections"][0]
+    assert len([c for c in fake_llm.calls if c.task == "paper_rewrite"]) == 2
+    assert section["kept_original"] and section["rewritten"] == original
+    assert "Kept original" in section["chunks"][0]["note"]
+    assert not section["quality"]["passed"] and job["quality"]["sections_passed"] == 0
+    assert original in (await client.get(url + "/download?format=txt", headers=headers)).text
+    edited = await client.patch(url + "/sections/0", headers=headers, json={"rewritten": "My own wording."})
+    assert not edited.json()["sections"][0].get("kept_original")
+
+
+async def test_rewrite_job_end_to_end(client, monkeypatch):
+    def rewrite(req):
+        return {
+            "Abstract": "Choosing a process can be difficult. We rank the options using 6 criteria.",
+            "I. Introduction": ("Several technologies fall under additive manufacturing [1], [2]. "
+                                "For 5 alloys, costs and limitations vary widely by technology.\n\n"
+                                "### A. Scope\n\nWe focus only on scoring."),
+            "II. Conclusion": "The method is transparent.",
+        }[req.messages[-1].content.split("Section or cell: ")[1].splitlines()[0]]
+
+    monkeypatch.setattr(conftest, "fake_text", rewrite)
     h = await register(client)
     files = {"file": ("paper.txt", PAPER.encode(), "text/plain")}
     r = await client.post("/api/v1/rewrite/jobs", files=files, data={"mode": "full"}, headers=h)

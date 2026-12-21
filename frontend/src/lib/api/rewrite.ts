@@ -40,6 +40,7 @@ export interface RewriteSection {
   chunks: RewriteChunk[];
   edited?: boolean;
   auto_revised?: boolean;
+  kept_original?: boolean;
   quality?: SectionQuality;
 }
 

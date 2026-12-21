@@ -76,6 +76,7 @@ async def edit_section(job_id: str, index: int, body: SectionEditIn, user: User 
         raise HTTPException(404, "Section not found")
     job["sections"][index]["rewritten"] = body.rewritten
     job["sections"][index]["edited"] = True
+    job["sections"][index].pop("kept_original", None)
     if job["sections"][index].get("quality"):
         job["sections"][index]["quality"] = {"status": "stale"}
         from app.services.quality.rewrite_validation import summarize
@@ -98,7 +99,7 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
                     task="rewrite_validation", allow_paid=True)
     async with sm() as db:
         paid_ok = await _paid_allowed(db, ctx)
-        if paid_ok and pr.collect_review_feedback(sec):
+        if paid_ok and (pr.collect_review_feedback(sec) or sec.get("kept_original")):
             # A previous review already left concrete feedback on this exact text: address it before re-scoring,
             # so "Re-check" actually improves the section instead of just re-grading the same words.
             from app.services.ai import complete
@@ -112,6 +113,8 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
             if improved:
                 text, model = improved
                 sec["rewritten"] = text
+                sec.pop("kept_original", None)
+                sec["auto_revised"] = True
                 if model not in job["models"]:
                     job["models"].append(model)
     await pr.validate_section(sm, job, sec, paid_ok)
