@@ -27,6 +27,8 @@ function words(t: string | null | undefined) {
 }
 
 const SCORE_LABELS: Record<keyof QualityScores, string> = {
+  naturalness: "Natural wording",
+  voice_match: "Author’s voice and audience",
   clarity: "Clarity",
   flow: "Flow",
   academic_tone: "Academic tone",
@@ -35,7 +37,7 @@ const SCORE_LABELS: Record<keyof QualityScores, string> = {
 };
 
 function isRewriteFinished(job: RewriteJob) {
-  return job.status === "done" || job.status === "validating";
+  return job.status === "done";
 }
 
 function scoreColor(score: number, threshold: number) {
@@ -132,7 +134,7 @@ function UploadStep({ onCreated }: { onCreated: (job: RewriteJob) => void }) {
 
         <div className="grid gap-3 sm:grid-cols-2">
           {([
-            ["full", "Full rewrite (recommended)", "Every sentence re-expressed in natural, human academic prose with varied rhythm."],
+            ["full", "Full rewrite (recommended)", "Rework awkward sentences in natural language that fits your audience and keeps your voice."],
             ["light", "Light polish", "Keeps your wording mostly as-is; fixes awkward phrasing and flow."],
           ] as const).map(([value, title, desc]) => (
             <button
@@ -256,15 +258,19 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
       </summary>
       <div className="mt-3 grid gap-4 md:grid-cols-2">
         <div className="space-y-2">
-          {q.scores && (Object.keys(SCORE_LABELS) as (keyof QualityScores)[]).map((k) => (
-            <div key={k} className="space-y-1">
-              <div className="flex justify-between text-xs">
-                <span>{SCORE_LABELS[k]}</span>
-                <span className={cn("tabular-nums", scoreColor(q.scores![k], threshold))}>{q.scores![k]}</span>
+          {q.scores && (Object.keys(SCORE_LABELS) as (keyof QualityScores)[]).map((k) => {
+            const score = q.scores?.[k];
+            if (score === undefined) return null;
+            return (
+              <div key={k} className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span>{SCORE_LABELS[k]}</span>
+                  <span className={cn("tabular-nums", scoreColor(score, threshold))}>{score}</span>
+                </div>
+                <Progress value={score} />
               </div>
-              <Progress value={q.scores![k]} />
-            </div>
-          ))}
+            );
+          })}
         </div>
         <div className="space-y-3 text-xs">
           {issues.length > 0 && (
@@ -300,7 +306,7 @@ function QualitySummary({ job }: { job: RewriteJob }) {
           {vp && <span className="tabular-nums text-muted-foreground">{vp.done}/{vp.total} sections</span>}
         </div>
         {vp && <Progress value={vp.total ? (vp.done / vp.total) * 100 : 0} />}
-        <p className="text-xs text-muted-foreground">Independent AI models are reviewing each rewritten section. You can already download the paper.</p>
+        <p className="text-xs text-muted-foreground">Checking wording, voice and meaning. Sections that need work may get one more revision before download.</p>
       </CardContent></Card>
     );
   }
@@ -317,7 +323,7 @@ function QualitySummary({ job }: { job: RewriteJob }) {
             <span className="ml-2 text-sm text-muted-foreground">{s.sections_passed}/{s.sections_checked} sections passed</span>
           </div>
           <div className="text-xs text-muted-foreground">
-            Reviewed independently by {s.models.map(modelName).join(" + ")} for clarity, flow, academic tone, meaning
+            Reviewed independently by {s.models.map(modelName).join(" + ")} for clarity, flow, wording, meaning
             preserved and citation integrity (pass mark {s.threshold}). This is an editorial quality review, not an
             AI-detection score.
           </div>
@@ -359,7 +365,7 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
           <Badge variant="muted">Kept unchanged</Badge>
         ) : section.status === "done" ? (
           <>
-            <Badge variant="success">Rewritten{section.edited ? " · edited" : ""}</Badge>
+            <Badge variant="success">Rewritten{section.edited ? " · edited" : section.auto_revised ? " · revised after review" : ""}</Badge>
             {section.quality?.status === "ok" && (
               <Badge variant={section.quality.passed ? "success" : "outline"}>
                 <ShieldCheck className="mr-1 h-3 w-3" /> {section.quality.score}/100
@@ -371,7 +377,7 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
         ) : (
           <Badge variant="outline">Waiting</Badge>
         )}
-        {section.status === "done" && !section.verbatim && !editing && (
+        {section.status === "done" && (job.status === "done" || job.status === "error") && !section.verbatim && !editing && (
           <Button size="sm" variant="outline" onClick={() => { setDraft(rewritten); setEditing(true); }}>Edit</Button>
         )}
       </CardHeader>
@@ -456,6 +462,7 @@ function JobView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
           <div className="flex items-center justify-between text-sm">
             <span className="font-medium">
               {isRewriteFinished(job) ? "2. Rewriting complete" :
+               job.status === "validating" ? "2. Reviewing and refining the draft…" :
                job.status === "error" ? "Rewriting failed" :
                job.status === "queued" ? "2. Queued, starting shortly…" :
                `2. Rewriting${current ? ` "${current.heading}"` : ""}…`}

@@ -70,12 +70,17 @@ class SectionEditIn(BaseModel):
 @router.patch("/jobs/{job_id}/sections/{index}")
 async def edit_section(job_id: str, index: int, body: SectionEditIn, user: User = Depends(current_user)):
     job = await _own_job(job_id, user)
+    if job["status"] not in ("done", "error"):
+        raise HTTPException(409, "Wait until the rewrite and review have finished")
     if not 0 <= index < len(job["sections"]):
         raise HTTPException(404, "Section not found")
     job["sections"][index]["rewritten"] = body.rewritten
     job["sections"][index]["edited"] = True
     if job["sections"][index].get("quality"):
         job["sections"][index]["quality"] = {"status": "stale"}
+        from app.services.quality.rewrite_validation import summarize
+
+        job["quality"] = summarize(job["sections"])
     await pr.save_job(job)
     return pr.public_job(job)
 
@@ -103,7 +108,7 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
                 await db.commit()
                 return resp
 
-            improved = await pr.improve_section(complete_fn, sec, job["mode"])
+            improved = await pr.improve_section(complete_fn, sec, job["mode"], job["title"])
             if improved:
                 text, model = improved
                 sec["rewritten"] = text

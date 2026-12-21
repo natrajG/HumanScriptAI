@@ -84,7 +84,7 @@ def fake_json(task: str, req: LLMRequest) -> dict:
         return {"issues": [{"issue": "Undefined symbol", "severity": "minor"}], "missing_details": ["batch size"],
                 "summary": "Mostly consistent"}
     if task.startswith("rewrite_validation"):
-        return {"score_overall": 84, "scores": {"clarity": 85, "flow": 82, "academic_tone": 86,
+        return {"score_overall": 84, "scores": {"clarity": 85, "flow": 82, "naturalness": 86, "voice_match": 89,
                                                 "meaning_preserved": 90, "citation_integrity": 100},
                 "verdict": "pass", "issues": ["Slightly formal"], "suggestions": ["Vary sentence length"]}
     if task == "citation_suggestions":

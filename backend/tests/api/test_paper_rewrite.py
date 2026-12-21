@@ -1,13 +1,16 @@
 from io import BytesIO
+from types import SimpleNamespace
 
 import pdfplumber
+import pytest
 from docx import Document
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Table
 
 from app.services.documents import PageText
-from app.services.paper_rewrite import chunk_paragraphs, parse_paper
+from app.services.paper_rewrite import chunk_paragraphs, parse_layout, parse_paper, rewrite_chunk
 from app.services.rewrite_pdf import extract_layout
+from tests import conftest
 from tests.conftest import register
 
 PAPER = """A Transparent Framework for Process Selection
@@ -55,6 +58,70 @@ def test_plain_pdf_keeps_existing_parser():
     canvas.drawString(60, 700, "Plain document without tables or figures.")
     canvas.save()
     assert extract_layout(buf.getvalue()) == []
+
+
+def test_suggested_answer_heading_stays_outside_editable_prose():
+    heading = "Suggested answer (edit to match your actual project)"
+    paper = parse_layout([{"kind": "line", "text": value, "gap": True}
+                          for value in ["Privacy Guide", heading, "We will ask for consent where required."]])
+    assert paper.layout[1] == {"kind": "h1", "text": heading}
+    assert paper.sections[0].heading == heading and heading not in paper.sections[0].paragraphs
+
+
+@pytest.mark.parametrize(("source", "bad"), [
+    ("We will follow the rules.", "Adherence to the rules will be ensured."),
+    ("GDPR may apply.", "GDPR applies."),
+    ("Do not share data unless authorized.", "Share data with all authorized users."),
+    ("Keep data for 30 days [1].", "Keep data for 90 days [1]."),
+    ("Keep data for 30 days [1].", "Keep data for 30 days."),
+])
+async def test_rewrite_rejects_voice_or_meaning_loss(source, bad):
+    calls = []
+
+    async def complete(req):
+        calls.append(req)
+        return SimpleNamespace(text=bad, provider="test", model="test")
+
+    result, note, _ = await rewrite_chunk(complete, source, "full", title="Privacy Guide", heading="Security")
+    assert len(calls) == 2 and result == source and note.startswith("Kept original")
+    assert "Privacy Guide" in calls[0].messages[-1].content and "Security" in calls[0].messages[-1].content
+    assert "formal academic register" not in calls[0].messages[-1].content
+
+
+@pytest.mark.parametrize("regression", [True, False])
+async def test_low_naturalness_gets_one_reviewed_revision(client, monkeypatch, regression):
+    original_json = conftest.fake_json
+    drafts = ["We will utilize a secure repository.", "We will store the files securely."]
+    reviews = []
+
+    def review(task, req):
+        data = original_json(task, req)
+        if task.startswith("rewrite_validation"):
+            reviews.append(req)
+            if len(reviews) == 1:
+                data["scores"]["naturalness"] = 40
+            elif regression:
+                data["scores"]["meaning_preserved"] = 75
+        return data
+
+    def generate(req):
+        return drafts.pop(0)
+
+    monkeypatch.setattr(conftest, "fake_json", review)
+    monkeypatch.setattr(conftest, "fake_text", generate)
+    headers = await register(client)
+    files = {"file": ("guide.txt", b"Guide\nIntroduction\nWe will keep the files safe.", "text/plain")}
+    created = await client.post("/api/v1/rewrite/jobs", files=files, headers=headers)
+    url = "/api/v1/rewrite/jobs/" + created.json()["id"]
+    job = (await client.get(url, headers=headers)).json()
+    section = job["sections"][0]
+    assert job["status"] == "done" and len(reviews) == 2 and not drafts
+    assert section["quality"]["passed"] is not regression
+    assert job["quality"]["sections_passed"] == int(not regression)
+    assert section.get("auto_revised", False) is not regression
+    expected = "We will utilize a secure repository." if regression else "We will store the files securely."
+    assert section["rewritten"] == expected
+    assert expected in (await client.get(url + "/download?format=txt", headers=headers)).text
 
 
 async def test_pdf_layout_survives_rewrite_and_edits(client):

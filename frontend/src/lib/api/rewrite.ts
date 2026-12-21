@@ -7,7 +7,8 @@ export interface RewriteChunk {
   note: string | null;
 }
 
-export type QualityScores = Record<"clarity" | "flow" | "academic_tone" | "meaning_preserved" | "citation_integrity", number>;
+export type QualityScores = Record<"clarity" | "flow" | "meaning_preserved" | "citation_integrity", number> &
+  Partial<Record<"naturalness" | "voice_match" | "academic_tone", number>>;
 
 export interface QualityReviewer {
   provider: string;
@@ -38,6 +39,7 @@ export interface RewriteSection {
   status: "pending" | "running" | "done" | "kept";
   chunks: RewriteChunk[];
   edited?: boolean;
+  auto_revised?: boolean;
   quality?: SectionQuality;
 }
 
