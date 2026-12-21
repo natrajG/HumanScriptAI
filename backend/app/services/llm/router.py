@@ -14,8 +14,8 @@ from app.services.llm.providers import build_providers
 log = get_logger(__name__)
 
 _PAID_ORDER = ("openai", "groq", "anthropic", "gemini", "compat")
-REWRITE_PROVIDERS = ("groq", "openai")
-REVIEW_PROVIDERS = ("openai", "groq")
+REWRITE_PROVIDERS = ("openai", "groq")
+REVIEW_PROVIDERS = ("groq", "openai")
 
 
 def _parse_pricing(spec: str) -> dict[str, tuple[float, float]]:

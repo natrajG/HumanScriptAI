@@ -192,7 +192,7 @@ async def test_full_rewrite_recasts_near_copy_but_light_polish_keeps_it():
     near = ("What does the question mean? It inquires if you are required to follow privacy laws or security "
             "rules when collecting, storing, using, or sharing information about participants, such as names, "
             "email addresses, contact details, survey answers, or research data.")
-    fresh = ("Which privacy laws or security rules must you follow when you collect, store, use or share "
+    fresh = ("Do privacy laws or security rules apply when you collect, store, use or share "
              "participant information? Think about the research data and survey answers you handle, as well "
              "as names, email addresses and other contact details.")
     calls = []
@@ -207,6 +207,31 @@ async def test_full_rewrite_recasts_near_copy_but_light_polish_keeps_it():
     calls.clear()
     result, note, _ = await rewrite_chunk(generate, original, "light")
     assert result == near and note is None and len(calls) == 1
+
+
+@pytest.mark.parametrize("presumes_answer", [True, False])
+async def test_rewrite_separates_examples_without_presuming_an_obligation(presumes_answer):
+    source = ("What does the question mean? It asks whether you must follow privacy laws or security rules "
+              "when collecting, storing, using, or sharing information about participants (for example, names, "
+              "email addresses, contact details, survey answers, or research data).")
+    crowded = ("Do you need to follow privacy laws or security rules when you collect, store, use, or share "
+               "participant information such as names, email addresses, contact details, survey answers, "
+               "or research data?")
+    revised = ("Do privacy laws or security rules apply when you collect, store, use or share participant data? "
+               "This includes names, email addresses, contact details, survey answers and research data.")
+    second = revised.replace("Do privacy", "Which privacy") if presumes_answer else revised
+    outputs = iter([crowded, second])
+    calls = []
+
+    async def generate(req):
+        calls.append(req.messages[-1].content)
+        return SimpleNamespace(text=next(outputs), provider="test", model="test")
+
+    text, note, _ = await rewrite_chunk(generate, source, "full")
+    assert "answerable with yes or no" in calls[0]
+    assert "End it before the list" in calls[1]
+    assert text == (crowded if presumes_answer else revised)
+    assert note is None
 
 
 async def test_indirect_question_and_missing_legal_qualifier_get_targeted_repairs():
@@ -234,7 +259,8 @@ async def test_indirect_question_and_missing_legal_qualifier_get_targeted_repair
 
     assert (await rewrite_chunk(generate, intro, "full"))[:2] == (direct, None)
     assert "Put examples in a separate sentence" in requests[-1]
-    assert (await rewrite_chunk(generate, laws, "full"))[:2] == (qualified, None)
+    assert (await rewrite_chunk(generate, laws, "full", heading="Table 1: Applicable laws"))[:2] == (qualified, None)
+    assert "Start with the practical step" in requests[-1]
     assert "may, subject to" in requests[-1] and definite in requests[-1]
 
 
@@ -319,7 +345,7 @@ async def test_review_falls_back_only_for_provider_failure(client, fake_llm, mon
     groq.name, groq.is_local = "groq", False
     local = conftest.FakeProvider()
     get_router().providers.update(groq=groq, ollama=local)
-    original = fake_llm.complete
+    original = groq.complete
 
     async def first(req, model):
         response = await original(req, model)
@@ -327,16 +353,16 @@ async def test_review_falls_back_only_for_provider_failure(client, fake_llm, mon
             response.text = "{}" if invalid_review else response.text.replace('"pass"', '"needs_improvement"')
         return response
 
-    monkeypatch.setattr(fake_llm, "complete", first)
+    monkeypatch.setattr(groq, "complete", first)
     headers = await register(client)
     files = {"file": ("guide.txt", b"Guide\nIntroduction\nThis is very important.", "text/plain")}
     created = await client.post("/api/v1/rewrite/jobs", files=files, headers=headers)
     job = (await client.get("/api/v1/rewrite/jobs/" + created.json()["id"], headers=headers)).json()
     assert job["status"] == "done"
     assert not local.calls
-    assert [r.task for r in fake_llm.calls] == ["rewrite_validation_openai"]
-    assert [r.task for r in groq.calls] == (["paper_rewrite", "rewrite_validation_groq"] if invalid_review
-                                            else ["paper_rewrite", "paper_rewrite"])
+    assert [r.task for r in groq.calls] == ["rewrite_validation_groq"]
+    assert [r.task for r in fake_llm.calls] == (["paper_rewrite", "rewrite_validation_openai"] if invalid_review
+                                                else ["paper_rewrite", "paper_rewrite"])
     assert all(r.max_tokens == 1800 for r in [*fake_llm.calls, *groq.calls] if r.json_mode)
     assert job["sections"][0]["quality"]["passed"] == invalid_review
 

@@ -1,4 +1,4 @@
-"""Editorial review of rewritten sections with Groq as the fallback for OpenAI."""
+"""Editorial review of rewritten sections with OpenAI as the fallback for Groq."""
 
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ REVIEWER_SYSTEM = (
     "voice_match: keep the source perspective, audience and register. A guide need not sound academic. "
     "meaning_preserved: keep actors, actions, scope, negation, exceptions, uncertainty, obligations, results and "
     "numbers. Fail if instructions become descriptions, possibilities become facts, or content is added or lost. "
+    "Check list items individually. A direct yes/no question can replace an indirect one; do not accept a "
+    "rewrite that presumes the answer. Keep legally significant names and qualifiers with the right example. "
+    "If a long list buries the question, suggest moving the examples to a separate sentence. "
     "citation_integrity: keep each marker with its claim; score 100 if neither version has citations. "
     "Quote specific problem wording and suggest concrete changes (max 3 issues and suggestions each)."
 )

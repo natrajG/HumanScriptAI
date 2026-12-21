@@ -411,6 +411,8 @@ _QUALIFIERS = re.compile(
     r"\b(?:may|might|could|can|possibly|potentially|allowed to|subject to|unless|where required|when required)\b",
     re.I,
 )
+_EXAMPLES = re.compile(r"\b(?:such as|for example|for instance|including|e\.g\.)", re.I)
+_YES_NO_FRAME = re.compile(r"\b(?:asks?|inquires?) (?:whether|if)\b", re.I)
 
 
 def _too_similar(original: str, revised: str) -> bool:
@@ -443,9 +445,18 @@ def _rewrite_feedback(original: str, draft: str) -> str | None:
     if _QUESTION_FRAME.match(draft):
         return ("Ask the underlying question directly. Remove the introductory question about the question "
                 "and its explanation. Put examples in a separate sentence.")
+    if _YES_NO_FRAME.search(original) and re.match(r"^(?:what|which|how)\b[^?]*\?", draft, re.I):
+        return ("Preserve the yes/no question. Ask whether a rule applies, not which rules apply or what "
+                "the reader must do. Do not assume the answer.")
     if _too_similar(original, draft):
         return _RECAST
     return None
+
+
+def _crowded_question(draft: str) -> bool:
+    question, mark, _ = draft.partition("?")
+    return bool(mark and len(question.split()) >= 25 and question.count(",") >= 3
+                and _EXAMPLES.search(question) and not re.search(r"[.!]\s", question))
 
 
 def build_request(text: str, mode: str, strict_note: str | None = None, prior_context: str | None = None,
@@ -457,6 +468,15 @@ def build_request(text: str, mode: str, strict_note: str | None = None, prior_co
             "paragraph breaks, warnings and labels such as 'Important:'; keep lines starting with '### ' unchanged.")
     if mode == "full" and _QUESTION_FRAME.match(text):
         user += "\nAsk the underlying question directly, without describing what the question asks."
+    if mode == "full" and _YES_NO_FRAME.search(text):
+        user += "\nKeep the question answerable with yes or no. Do not assume a rule applies."
+    if mode == "full" and _EXAMPLES.search(text):
+        user += ("\nSeparate a long list of examples from the main point. Finish the question or instruction "
+                 "first, then give the examples in a short follow-up sentence. Keep every item.")
+    if mode == "full" and heading.startswith("Table "):
+        user += ("\nWrite for someone using this table to make a decision. Start with the practical step. "
+                 "Group related actions together and separate conditions from examples. Use the row label "
+                 "as context without repeating it. Preserve official names and the scope of each rule.")
     qualifiers = list(dict.fromkeys(_QUALIFIERS.findall(text)))
     if qualifiers:
         user += (f"\nKeep these qualifiers attached to their original claims: {', '.join(qualifiers)}. "
@@ -479,17 +499,32 @@ async def rewrite_chunk(complete_fn, text: str, mode: str, prior_context: str | 
                         title: str = "", heading: str = "") -> tuple[str, str | None, str]:
     note = None
     feedback = None
+    readable_fallback = None
     for _ in range(2):
-        resp = await complete_fn(build_request(text, mode, note, prior_context, feedback, title=title, heading=heading))
+        req = build_request(text, mode, note, prior_context, feedback, title=title, heading=heading)
+        try:
+            resp = await complete_fn(req)
+        except LLMError:
+            if readable_fallback is None:
+                raise
+            log.warning("rewrite_optional_polish_unavailable")
+            return readable_fallback
         revised = _clean_output(resp.text)
         model = f"{resp.provider}:{resp.model}"
         note = ", ".join(_preservation_issues(text, revised))
         feedback = _rewrite_feedback(text, revised) if mode == "full" else None
         if not note and not feedback:
+            if mode == "full" and _crowded_question(revised) and readable_fallback is None:
+                readable_fallback = (revised, None, model)
+                feedback = ("The question is hard to follow. End it before the list of examples and put the "
+                            f"examples in a separate statement. Preserve all items from this draft:\n{revised[:4000]}")
+                continue
             return revised, None, model
         if note:
             feedback = (f"{feedback or ''}\nRepair this draft using the source below. Restore the missing "
                         f"details without reverting the rest of the wording:\n{revised[:4000]}")
+    if readable_fallback is not None:
+        return readable_fallback
     if not note:
         return text, "Kept original: both attempts failed to produce a sufficiently different, faithful rewrite.", model
     return text, f"Kept original: could not preserve {note}.", model

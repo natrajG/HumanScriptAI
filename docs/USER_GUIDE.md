@@ -66,12 +66,12 @@ You can watch the rewrite demonstration without signing in at `/demo`. The publi
 
 **Flow:** Upload -> choose rewrite mode -> process sections -> compare -> edit and review -> download.
 
-Rewrite My Paper uses Groq for initial drafts and corrective rewrites, with OpenAI as the fallback. OpenAI reviews drafts and revisions, with Groq as the fallback if OpenAI is unavailable or returns an invalid review. A low rating triggers revision, not a switch of reviewers. This workflow requires paid-model access and remaining quota. It never uses Ollama.
+Rewrite My Paper uses OpenAI for initial drafts and corrective rewrites, with Groq as the fallback. Groq reviews drafts and revisions, with OpenAI as the fallback if Groq is unavailable or returns an invalid review. A low rating triggers revision, not a switch of reviewers. This workflow requires paid-model access and remaining quota. It never uses Ollama.
 
 1. Choose **Rewrite My Paper** from the sidebar.
 2. Upload a **PDF, TXT or MD** file using the file picker or drop area. The current screen accepts text-based papers up to **15,000 words**.
 3. Choose **Full rewrite** to re-express the prose, or **Light polish** for smaller wording and flow changes. Full rewrite checks for copied or nearly identical wording and retries once. If neither attempt produces a sufficiently different draft that passes preservation checks, the original passage stays in the download and the section is flagged for review. Wording overlap is not a measure of authorship.
-4. Click **Rewrite my paper**. The tool extracts text, identifies sections and processes the paper in chunks.
+4. Click **Rewrite my paper**. The tool extracts text, identifies sections and processes the paper in chunks. Full rewrite asks for direct questions, separate examples and concise table instructions. If a long list still obscures the question, the tool can use the retry to improve readability without discarding a usable first draft.
 5. Follow the progress until rewriting completes. This is a whole-paper workflow, not merely an abstract generator.
 6. Compare the original and rewritten content side by side, section by section. Check that the extracted title, author information, section boundaries and references are correct.
 7. Inspect citations, numerical values, terminology and meaning. Preservation checks help, but they do not remove the need for author review. The reference list is intended to remain unchanged.
