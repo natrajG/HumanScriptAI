@@ -6,6 +6,7 @@ Job state lives in Redis (JSON) so the API can poll it while a Celery worker doe
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
@@ -63,6 +64,7 @@ class ParsedPaper:
     author_lines: list[str]
     keywords: str
     sections: list[ParsedSection] = field(default_factory=list)
+    layout: list[dict] = field(default_factory=list)
 
 
 def _is_heading(line: str) -> str | None:
@@ -139,19 +141,7 @@ def parse_paper(pages: list[PageText]) -> ParsedPaper:
     if cur_head is not None:
         body.append((cur_head, cur))
 
-    front = [f for f in front if f]
-    title_lines: list[str] = []
-    author_lines: list[str] = []
-    for i, f in enumerate(front):
-        words = f.split()
-        looks_like_name = (2 <= len(words) <= 5 and all(w[:1].isupper() for w in words)
-                           and not re.search(r"\b(for|of|in|and|the|with|to|on)\b", f, re.I) and title_lines)
-        if looks_like_name or _EMAIL_RE.search(f):
-            author_lines = front[i:]
-            break
-        title_lines.append(f)
-    title = " ".join(title_lines).strip() or "Rewritten paper"
-
+    title, author_lines = _front_matter(front)
     sections: list[ParsedSection] = []
     for head, content in body:
         if head == "__keywords__":
@@ -167,6 +157,99 @@ def parse_paper(pages: list[PageText]) -> ParsedPaper:
     if not sections:
         sections = [ParsedSection(heading="Text", paragraphs=_reflow(lines))]
     return ParsedPaper(title=title, author_lines=author_lines, keywords=keywords, sections=sections)
+
+
+def _front_matter(front: list[str]) -> tuple[str, list[str]]:
+    front = [f for f in front if f]
+    title_lines: list[str] = []
+    author_lines: list[str] = []
+    for i, f in enumerate(front):
+        words = f.split()
+        looks_like_name = (2 <= len(words) <= 5 and all(w[:1].isupper() for w in words)
+                           and not re.search(r"\b(for|of|in|and|the|with|to|on)\b", f, re.I) and title_lines)
+        if looks_like_name or _EMAIL_RE.search(f):
+            author_lines = front[i:]
+            break
+        title_lines.append(f)
+    return " ".join(title_lines).strip() or "Rewritten paper", author_lines
+
+
+def parse_layout(items: list[dict]) -> ParsedPaper:
+    """Keep positions outside model output, referencing editable sections by index."""
+    paper = ParsedPaper("", [], "")
+    lines: list[str] = []
+    heading = "Text"
+    keep = False
+    table_number = 0
+    front = []
+    for item in items:
+        if item["kind"] != "line":
+            break
+        text = item["text"].strip()
+        if _is_heading(text) or _INLINE_LEAD.match(text):
+            if front and not any(line.endswith(".") for line in front):
+                paper.title, paper.author_lines = _front_matter(front)
+                paper.layout.append({"kind": "title", "text": paper.title})
+                paper.layout.extend({"kind": "author", "text": line} for line in paper.author_lines)
+                items = items[len(front):]
+            break
+        front.append(text)
+
+    def flush() -> None:
+        if not lines:
+            return
+        if keep:
+            paragraphs = _split_references(lines)
+        else:
+            paragraphs = [p for group in "\n".join(lines).split("\n\n") for p in _reflow(group.splitlines())]
+        if paragraphs:
+            paper.layout.append({"kind": "section", "index": len(paper.sections)})
+            paper.sections.append(ParsedSection(heading, paragraphs, keep))
+        lines.clear()
+
+    for i, item in enumerate(items):
+        if item["kind"] == "line":
+            text = item["text"].strip()
+            lead = _INLINE_LEAD.match(text)
+            if i == 0 and not _is_heading(text) and not lead and len(text) <= 120 and not text.endswith("."):
+                paper.title = text
+                paper.layout.append({"kind": "title", "text": text})
+            elif lead or _is_heading(text):
+                flush()
+                if lead and lead[1].lower() != "abstract":
+                    paper.keywords = lead[2]
+                    paper.layout.append({"kind": "kw", "text": lead[2]})
+                else:
+                    heading = lead[1] if lead else text
+                    keep = bool(_KEEP_VERBATIM.match(re.sub(rf"^(?:{_ROMAN}\.|\d+\.?)\s+", "", heading)))
+                    paper.layout.append({"kind": "h1", "text": heading})
+                    if lead:
+                        lines.append(lead[2])
+            else:
+                if item["gap"] and lines:
+                    lines.append("")
+                lines.append(text)
+            continue
+        flush()
+        if item["kind"] != "table":
+            paper.layout.append(item)
+            continue
+        table_number += 1
+        rows = [row.copy() for row in item["rows"]]
+        paper.layout.append({**item, "rows": rows})
+        for r, row in enumerate(rows):
+            label = row[0].replace("\n", " ")
+            for c, cell in enumerate(row):
+                value = " ".join(cell.split())
+                if keep or not r or len(re.findall(r"[^\W\d_]+", value)) < 6:
+                    row[c] = value
+                    continue
+                name = f"Table {table_number}: {label if c and len(label) <= 60 else f'Row {r + 1}'} / {rows[0][c]}"
+                row[c] = len(paper.sections)
+                paper.sections.append(ParsedSection(name, [value]))
+    flush()
+    paper.title = paper.title or "Rewritten paper"
+    return paper
 
 
 def _split_references(content: list[str]) -> list[str]:
@@ -213,7 +296,22 @@ def _key(job_id: str) -> str:
 
 async def save_job(job: dict) -> None:
     job["updated_at"] = time.time()
-    await get_redis().set(_key(job["id"]), json.dumps(job), ex=JOB_TTL_S)
+    redis = get_redis()
+    key = _key(job["id"])
+    # Don't serialize large figures on every chunk update or expose them during polling.
+    if job.get("layout"):
+        await redis.set(key + ":layout", json.dumps(job["layout"]), ex=JOB_TTL_S)
+    elif job.get("has_layout"):
+        await redis.expire(key + ":layout", JOB_TTL_S)
+    await redis.set(key, json.dumps({k: v for k, v in job.items() if k != "layout"}), ex=JOB_TTL_S)
+
+
+async def load_layout(job: dict) -> None:
+    if job.get("has_layout"):
+        raw = await get_redis().get(_key(job["id"]) + ":layout")
+        if not raw:
+            raise ValueError("Document layout expired. Please upload the PDF again.")
+        job["layout"] = json.loads(raw)
 
 
 async def load_job(job_id: str) -> dict | None:
@@ -236,6 +334,7 @@ def new_job(user_id: uuid.UUID, filename: str, paper: ParsedPaper, mode: str) ->
             "status": "kept" if s.verbatim else "pending",
         })
     return {
+        **({"layout": paper.layout, "has_layout": True} if paper.layout else {}),
         "id": uuid.uuid4().hex, "user_id": str(user_id), "filename": filename, "mode": mode,
         "title": paper.title, "author_lines": paper.author_lines, "keywords": paper.keywords,
         "status": "queued", "error": None, "models": [], "sections": sections,
@@ -244,7 +343,7 @@ def new_job(user_id: uuid.UUID, filename: str, paper: ParsedPaper, mode: str) ->
 
 
 def public_job(job: dict) -> dict:
-    out = {k: v for k, v in job.items() if k != "user_id"}
+    out = {k: v for k, v in job.items() if k not in ("user_id", "layout")}
     out["word_count"] = sum(len(s["original"].split()) for s in job["sections"])
     return out
 
@@ -442,9 +541,55 @@ def _section_text(sec: dict, version: str) -> str:
     return "\n\n".join((c.get("rewritten") or c["original"]) for c in sec.get("chunks", [])) or sec["original"]
 
 
-def _blocks(job: dict, version: str) -> list[tuple[str, str]]:
+@dataclass
+class TableBlock:
+    rows: list[list[str]]
+    widths: list[float]
+
+    def scaled(self, width: float) -> list[float]:
+        total = sum(self.widths)
+        return [w * width / total for w in self.widths]
+
+
+@dataclass
+class FigureBlock:
+    png: bytes
+    width: float
+    height: float
+
+    def scaled(self, width: float, height: float) -> tuple[float, float]:
+        scale = min(1, width / self.width, height / self.height)
+        return self.width * scale, self.height * scale
+
+
+Block = tuple[str, str] | TableBlock | FigureBlock
+
+
+def _layout_blocks(job: dict, version: str) -> list[Block]:
+    def resolve(index: int) -> str:
+        return _section_text(job["sections"][index], version)
+
+    blocks: list[Block] = []
+    for item in job["layout"]:
+        kind = item["kind"]
+        if kind == "table":
+            rows = [[resolve(c) if isinstance(c, int) else c for c in row] for row in item["rows"]]
+            blocks.append(TableBlock(rows, item["widths"]))
+        elif kind == "figure":
+            blocks.append(FigureBlock(base64.b64decode(item["png"]), item["width"], item["height"]))
+        elif kind == "section":
+            for p in resolve(item["index"]).split("\n\n"):
+                blocks.append(("h2", p[4:]) if p.startswith("### ") else ("p", p))
+        else:
+            blocks.append((kind, item["text"]))
+    return blocks
+
+
+def _blocks(job: dict, version: str) -> list[Block]:
     """Flattened document as (kind, text): title, author, h1, h2, p, ref."""
-    out: list[tuple[str, str]] = [("title", job["title"])]
+    if job.get("has_layout"):
+        return _layout_blocks(job, version)
+    out: list[Block] = [("title", job["title"])]
     out += [("author", ln) for ln in job.get("author_lines", [])]
     for s in job["sections"]:
         body = _section_text(s, version)
@@ -465,7 +610,7 @@ def _blocks(job: dict, version: str) -> list[tuple[str, str]]:
     return out
 
 
-def _to_docx(blocks: list[tuple[str, str]]) -> bytes:
+def _to_docx(blocks: list[Block]) -> bytes:
     import io
 
     from docx import Document
@@ -476,7 +621,25 @@ def _to_docx(blocks: list[tuple[str, str]]) -> bytes:
     st = d.styles["Normal"]
     st.font.name = "Times New Roman"
     st.font.size = Pt(11)
-    for kind, text in blocks:
+    page = d.sections[0]
+    width = (page.page_width - page.left_margin - page.right_margin) / 12700
+    height = (page.page_height - page.top_margin - page.bottom_margin) / 12700
+    for block in blocks:
+        if isinstance(block, TableBlock):
+            table = d.add_table(rows=0, cols=len(block.widths))
+            table.style = "Table Grid"
+            table.autofit = False
+            for col, size in zip(table.columns, block.scaled(width), strict=True):
+                col.width = Pt(size)
+            for i, row in enumerate(block.rows):
+                for cell, value in zip(table.add_row().cells, row, strict=True):
+                    cell.paragraphs[0].add_run(value).bold = i == 0
+            continue
+        if isinstance(block, FigureBlock):
+            w, h = block.scaled(width, height - 18)
+            d.add_picture(io.BytesIO(block.png), width=Pt(w), height=Pt(h))
+            continue
+        kind, text = block
         if kind == "title":
             p = d.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -508,14 +671,15 @@ def _to_docx(blocks: list[tuple[str, str]]) -> bytes:
     return buf.getvalue()
 
 
-def _to_pdf(blocks: list[tuple[str, str]]) -> bytes:
+def _to_pdf(blocks: list[Block]) -> bytes:
     import io
 
+    from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+    from reportlab.platypus import Image, LongTable, Paragraph, SimpleDocTemplate, Spacer
 
     ss = getSampleStyleSheet()
     styles = {
@@ -534,12 +698,30 @@ def _to_pdf(blocks: list[tuple[str, str]]) -> bytes:
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=22 * mm, rightMargin=22 * mm, topMargin=20 * mm,
                             bottomMargin=20 * mm)
     story = []
-    for kind, text in blocks:
+    last_author = next((b[1] for b in reversed(blocks) if isinstance(b, tuple) and b[0] == "author"), None)
+    for block in blocks:
+        if isinstance(block, TableBlock):
+            cell_style = ParagraphStyle("cell", fontName="Times-Roman", fontSize=9.5, leading=11)
+            header = ParagraphStyle("header", parent=cell_style, fontName="Times-Bold")
+            rows = [[Paragraph(html.escape(c).replace("\n", "<br/>"), header if i == 0 else cell_style)
+                     for c in row] for i, row in enumerate(block.rows)]
+            story.append(LongTable(rows, colWidths=block.scaled(doc.width - 12), repeatRows=1,
+                                   splitInRow=1, spaceBefore=5, spaceAfter=10, style=[
+                                       ("GRID", (0, 0), (-1, -1), .5, colors.grey),
+                                       ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+                                       ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                   ]))
+            continue
+        if isinstance(block, FigureBlock):
+            w, h = block.scaled(doc.width - 12, doc.height - 12)
+            story.append(Image(io.BytesIO(block.png), width=w, height=h))
+            continue
+        kind, text = block
         t = html.escape(text)
         if kind == "kw":
             t = "<b>Index Terms\u2014</b>" + t
         story.append(Paragraph(t, styles[kind]))
-        if kind == "author" and blocks and text == next(x for k, x in reversed(blocks) if k == "author"):
+        if kind == "author" and text == last_author:
             story.append(Spacer(1, 8))
     doc.build(story)
     return buf.getvalue()
@@ -555,7 +737,15 @@ def export_job(job: dict, fmt: str, version: str = "rewritten") -> tuple[bytes, 
     if fmt == "pdf":
         return _to_pdf(blocks), f"{name}.pdf", "application/pdf"
     lines = []
-    for kind, text in blocks:
+    for block in blocks:
+        if isinstance(block, TableBlock):
+            lines.extend("\t".join(" ".join(c.split()) for c in row) for row in block.rows)
+            lines.append("")
+            continue
+        if isinstance(block, FigureBlock):
+            lines.extend(["[Figure]", ""])
+            continue
+        kind, text = block
         if kind in ("title", "h1"):
             lines += ["", text.upper() if kind == "title" else text, ""]
         elif kind == "h2":

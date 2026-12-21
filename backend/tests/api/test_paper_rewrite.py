@@ -1,5 +1,13 @@
+from io import BytesIO
+
+import pdfplumber
+from docx import Document
+from reportlab.pdfgen.canvas import Canvas
+from reportlab.platypus import Table
+
 from app.services.documents import PageText
 from app.services.paper_rewrite import chunk_paragraphs, parse_paper
+from app.services.rewrite_pdf import extract_layout
 from tests.conftest import register
 
 PAPER = """A Transparent Framework for Process Selection
@@ -39,6 +47,65 @@ def test_chunking_keeps_headings_with_text():
     paras = ["### A. Head"] + ["word " * 200] * 3
     chunks = chunk_paragraphs(paras, max_words=300)
     assert chunks[0][0] == "### A. Head" and len(chunks[0]) >= 2
+
+
+def test_plain_pdf_keeps_existing_parser():
+    buf = BytesIO()
+    canvas = Canvas(buf)
+    canvas.drawString(60, 700, "Plain document without tables or figures.")
+    canvas.save()
+    assert extract_layout(buf.getvalue()) == []
+
+
+async def test_pdf_layout_survives_rewrite_and_edits(client):
+    buf = BytesIO()
+    canvas = Canvas(buf)
+    canvas.drawString(60, 750, "Privacy Guide")
+    canvas.drawString(60, 738, "Jane Doe")
+    canvas.drawString(60, 726, "Introduction")
+    canvas.drawString(60, 710, "These are very important privacy rules.")
+    original = "Keep very sensitive information in a safe place."
+    table = Table([["Area", "Advice"], ["Security", original], ["Days", "30"]],
+                  colWidths=[100, 320], style=[("GRID", (0, 0), (-1, -1), 1, "black")])
+    table.wrapOn(canvas, 420, 200)
+    table.drawOn(canvas, 60, 600)
+    canvas.rect(60, 500, 100, 50)
+    canvas.drawString(70, 520, "Diagram label")
+    canvas.line(160, 525, 210, 525)
+    canvas.rect(210, 500, 100, 50)
+    canvas.drawString(60, 460, "References")
+    canvas.drawString(60, 430, "[1] A very important reference.")
+    canvas.save()
+
+    headers = await register(client)
+    files = {"file": ("privacy.pdf", buf.getvalue(), "application/pdf")}
+    created = await client.post("/api/v1/rewrite/jobs", files=files, headers=headers)
+    assert created.status_code == 201 and "layout" not in created.json()
+    url = "/api/v1/rewrite/jobs/" + created.json()["id"]
+    job = (await client.get(url, headers=headers)).json()
+    assert job["status"] == "done"
+    assert job["title"] == "Privacy Guide" and job["author_lines"] == ["Jane Doe"]
+    intro, cell, refs = job["sections"]
+    assert "very" not in intro["rewritten"] and cell["original"] == original
+    assert "very" not in cell["rewritten"] and refs["verbatim"]
+    edited = "Only allow access to authorized staff."
+    edit = await client.patch(url + "/sections/1", headers=headers, json={"rewritten": edited})
+    assert edit.status_code == 200
+
+    async def download(fmt, version="rewritten"):
+        response = await client.get(url + "/download", headers=headers, params={"format": fmt, "version": version})
+        assert response.status_code == 200
+        return BytesIO(response.content)
+
+    assert Document(await download("docx", "original")).tables[0].cell(1, 1).text == original
+    doc = Document(await download("docx"))
+    assert len(doc.inline_shapes) == 1 and doc.tables[0].cell(1, 1).text == edited
+    with pdfplumber.open(await download("pdf")) as pdf:
+        page = pdf.pages[0]
+        assert page.extract_table() == [["Area", "Advice"], ["Security", edited], ["Days", "30"]]
+        assert len(page.images) == 1 and page.find_tables()[0].bbox[3] < page.images[0]["top"]
+        assert "Diagram label" not in page.extract_text() and "[1] A very important reference." in page.extract_text()
+    assert f"Security\t{edited}\nDays\t30" in (await download("txt")).getvalue().decode()
 
 
 async def test_rewrite_job_end_to_end(client):

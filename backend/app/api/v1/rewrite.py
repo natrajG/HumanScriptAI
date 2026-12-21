@@ -8,6 +8,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.deps import ai_rate_limit, current_user
@@ -16,6 +17,7 @@ from app.services import paper_rewrite as pr
 from app.services.ai import AIContext, _paid_allowed
 from app.services.dispatch import get_dispatcher
 from app.services.documents import InvalidDocument, extract_pages, validate_upload
+from app.services.rewrite_pdf import extract_layout
 
 router = APIRouter(prefix="/rewrite", tags=["rewrite"])
 
@@ -41,8 +43,13 @@ async def create_job(file: UploadFile = File(...), mode: Literal["full", "light"
         raise HTTPException(415, str(e)) from None
     if not any(p.text.strip() for p in pages):
         raise HTTPException(400, "No extractable text found (scanned PDFs are not supported yet)")
-    paper = pr.parse_paper(pages)
-    words = sum(len(" ".join(s.paragraphs).split()) for s in paper.sections)
+    try:
+        layout = await run_in_threadpool(extract_layout, data) if ctype == "application/pdf" else []
+    except InvalidDocument as e:
+        raise HTTPException(415, str(e)) from None
+    paper = pr.parse_layout(layout) if layout else pr.parse_paper(pages)
+    words = (sum(len(p.text.split()) for p in pages) if layout
+             else sum(len(" ".join(s.paragraphs).split()) for s in paper.sections))
     if words > pr.MAX_WORDS:
         raise HTTPException(413, f"Paper is {words} words; the limit is {pr.MAX_WORDS} words per rewrite")
     job = pr.new_job(user.id, file.filename or "paper", paper, mode)
@@ -111,5 +118,9 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
 async def download(job_id: str, format: Literal["docx", "pdf", "txt"] = "docx",
                    version: Literal["rewritten", "original"] = "rewritten", user: User = Depends(current_user)):
     job = await _own_job(job_id, user)
-    data, filename, ctype = pr.export_job(job, format, version)
+    try:
+        await pr.load_layout(job)
+    except ValueError as e:
+        raise HTTPException(410, str(e)) from None
+    data, filename, ctype = await run_in_threadpool(pr.export_job, job, format, version)
     return Response(data, media_type=ctype, headers={"Content-Disposition": f'attachment; filename="{filename}"'})

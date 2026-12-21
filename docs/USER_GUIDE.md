@@ -78,7 +78,7 @@ You can watch the rewrite demonstration without signing in at `/demo`. The publi
 10. When **Your rewritten paper is ready** appears, download **DOCX**, **PDF** or **TXT** directly from the rewrite page. **Original text** downloads the extracted original, not the rewritten output.
 11. Optionally click **Assess output** to create an independent assessment of the completed rewrite. This does not rewrite the text again.
 
-**Final deliverable:** a complete rewritten text manuscript in the selected format. Do not assume the original PDF's page layout, figures, tables or equations will be reproduced exactly; inspect the exported file.
+**PDF layout:** For detected grid tables, descriptive cells appear as separate sections for rewriting and editing. Headers, short labels and numeric cells stay in place. PDF and DOCX downloads rebuild the tables and include detected diagrams and complex merged tables as images. TXT uses tabs between cells and a placeholder for images. Check the download for borderless tables, equations and complex graphics; spacing and page breaks can change.
 
 **Save your files promptly:** rewrite jobs currently use temporary storage with a seven-day expiry refreshed when the job is saved. They are not a permanent manuscript archive.
 
