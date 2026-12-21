@@ -19,6 +19,7 @@ import {
   rewriteApi, type QualityScores, type RewriteFormat, type RewriteJob, type RewriteSection, type SectionQuality,
 } from "@/lib/api/rewrite";
 import { cn, downloadBlob } from "@/lib/utils";
+import { HumanizationCheck } from "./humanization-check";
 
 const LAST_JOB_KEY = "hsai-last-rewrite-job";
 
@@ -203,6 +204,7 @@ function DownloadBar({ job }: { job: RewriteJob }) {
         {done && <Button asChild variant="outline">
           <Link href={`/ai-detector?rewrite=${job.id}`}>Check writing patterns</Link>
         </Button>}
+        {done && <HumanizationCheck job={job} />}
       </CardContent>
     </Card>
   );
@@ -226,18 +228,21 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
   if (!q) {
     return job.status === "validating" ? (
       <div className="flex items-center gap-2 rounded-md border bg-muted/30 p-2 text-xs text-muted-foreground">
-        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Waiting for multi-model quality check…
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Waiting for editorial review…
       </div>
     ) : null;
   }
   if (q.status !== "ok") {
-    const msg = q.status === "stale" ? "You edited this section. Re-run the quality check on your version."
+    const msg = q.status === "retained" ? "Not scored: this section still contains original wording."
+      : q.status === "stale" ? "You edited this section. Re-run the quality check on your version."
       : q.status === "disabled" ? "Quality check is turned off." : "Quality check could not run (reviewer models unavailable).";
     return (
       <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-2 text-xs text-muted-foreground">
         <ShieldCheck className="h-3.5 w-3.5" /> <span className="mr-auto">{msg}</span>
         {q.status !== "disabled" && job.status === "done" && (
-          <Button size="sm" variant="outline" onClick={recheck} loading={checking}>Re-check</Button>
+          <Button size="sm" variant="outline" onClick={recheck} loading={checking}>
+            {q.status === "retained" ? "Retry rewrite" : "Re-check"}
+          </Button>
         )}
       </div>
     );
@@ -304,7 +309,7 @@ function QualitySummary({ job }: { job: RewriteJob }) {
     return (
       <Card><CardContent className="space-y-2 py-4">
         <div className="flex items-center justify-between text-sm">
-          <span className="flex items-center gap-2 font-medium"><Loader2 className="h-4 w-4 animate-spin" /> Multi-model quality check…</span>
+          <span className="flex items-center gap-2 font-medium"><Loader2 className="h-4 w-4 animate-spin" /> Editorial review…</span>
           {vp && <span className="tabular-nums text-muted-foreground">{vp.done}/{vp.total} sections</span>}
         </div>
         {vp && <Progress value={vp.total ? (vp.done / vp.total) * 100 : 0} />}
@@ -314,18 +319,20 @@ function QualitySummary({ job }: { job: RewriteJob }) {
   }
   const s = job.quality;
   if (!s) return null;
-  const passed = s.sections_passed === s.sections_checked;
+  const retained = job.sections.filter(section => section.kept_original).length;
+  const passed = !retained && s.sections_passed === s.sections_checked;
   return (
     <Card className={cn(passed ? "border-success/50" : "border-warning/50")} data-testid="rewrite-quality-summary">
       <CardContent className="flex items-center gap-4 py-4">
         <ShieldCheck className={cn("h-8 w-8 shrink-0", passed ? "text-success" : "text-warning")} />
         <div className="min-w-0 flex-1">
           <div className="font-medium">
-            Quality check: <span className={scoreColor(s.score, s.threshold)}>{s.score}/100</span>
-            <span className="ml-2 text-sm text-muted-foreground">{s.sections_passed}/{s.sections_checked} sections passed</span>
+            Editorial average: <span className={scoreColor(s.score, s.threshold)}>{s.score}/100</span>
+            <span className="ml-2 text-sm text-muted-foreground">{s.sections_passed}/{s.sections_checked} reviewed sections passed</span>
+            {retained > 0 && <span className="ml-2 text-sm"> · {retained} with original text excluded</span>}
           </div>
           <div className="text-xs text-muted-foreground">
-            Reviewed independently by {s.models.map(modelName).join(" + ")} for clarity, flow, wording, meaning
+            Reviewed by {s.models.map(modelName).join(" + ")} for clarity, flow, wording, meaning
             preserved and citation integrity (pass mark {s.threshold}). This is an editorial quality review, not an
             AI-detection score.
           </div>

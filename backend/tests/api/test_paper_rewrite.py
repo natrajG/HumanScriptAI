@@ -13,6 +13,16 @@ from app.services.rewrite_pdf import extract_layout
 from tests import conftest
 from tests.conftest import register
 
+
+@pytest.fixture(autouse=True)
+def rewrite_provider(fake_llm, monkeypatch):
+    from app.services.llm.router import get_router
+
+    monkeypatch.setattr(fake_llm, "name", "openai")
+    monkeypatch.setattr(fake_llm, "is_local", False)
+    monkeypatch.setattr(get_router(), "providers", {"openai": fake_llm})
+
+
 PAPER = """A Transparent Framework for Process Selection
 in Additive Manufacturing
 Jane Doe
@@ -193,13 +203,42 @@ async def test_full_rewrite_recasts_near_copy_but_light_polish_keeps_it():
 
     result, note, _ = await rewrite_chunk(generate, original, "full")
     assert result == fresh and note is None and len(calls) == 2
-    assert "followed the source too closely" in calls[-1].messages[-1].content
+    assert "Ask the underlying question directly" in calls[-1].messages[-1].content
     calls.clear()
     result, note, _ = await rewrite_chunk(generate, original, "light")
     assert result == near and note is None and len(calls) == 1
 
 
-async def test_unchanged_prose_cannot_pass_full_rewrite(client, fake_llm):
+async def test_indirect_question_and_missing_legal_qualifier_get_targeted_repairs():
+    intro = ("What does the question mean? It asks whether you must follow privacy laws or security rules "
+             "when collecting, storing, using, or sharing information about participants (for example, "
+             "names, email addresses, contact details, survey answers, or research data).")
+    draft = ("What does the question ask? It inquires if you need to comply with privacy laws or security rules "
+             "when you collect, store, use, or share information about participants, such as names, email "
+             "addresses, contact details, survey answers, or research data.")
+    direct = ("Do privacy laws or security rules apply when you collect, store, use or share participant data? "
+              "That includes names, email addresses, other contact details, survey answers and research data.")
+    laws = ("Identify the laws that apply based on where participants are located and where the organization "
+            "operates. Examples may include GDPR for qualifying EU/EEA personal-data processing and India's "
+            "Digital Personal Data Protection Act, 2023, subject to its applicable commencement and rules.")
+    qualified = ("Start with two questions: Where are the participants based, and where does your organization "
+                 "operate? The GDPR may apply to qualifying EU/EEA personal-data processing. India's Digital "
+                 "Personal Data Protection Act, 2023, may also apply, subject to its commencement dates and rules.")
+    definite = qualified.replace("may also apply", "also applies").replace("may apply", "applies")
+    outputs = iter([draft, direct, definite, qualified])
+    requests = []
+
+    async def generate(req):
+        requests.append(req.messages[-1].content)
+        return SimpleNamespace(text=next(outputs), provider="test", model="test")
+
+    assert (await rewrite_chunk(generate, intro, "full"))[:2] == (direct, None)
+    assert "Put examples in a separate sentence" in requests[-1]
+    assert (await rewrite_chunk(generate, laws, "full"))[:2] == (qualified, None)
+    assert "may, subject to" in requests[-1] and definite in requests[-1]
+
+
+async def test_unchanged_prose_cannot_pass_full_rewrite(client, fake_llm, monkeypatch):
     original = ("Explain what data is collected, why it is needed, how it will be used, who may access it, "
                 "and how long it will be kept. Obtain consent or identify another valid legal basis where required.")
     headers = await register(client)
@@ -211,13 +250,23 @@ async def test_unchanged_prose_cannot_pass_full_rewrite(client, fake_llm):
     assert len([c for c in fake_llm.calls if c.task == "paper_rewrite"]) == 2
     assert section["kept_original"] and section["rewritten"] == original
     assert "Kept original" in section["chunks"][0]["note"]
-    assert not section["quality"]["passed"] and job["quality"]["sections_passed"] == 0
+    assert section["quality"] == {"status": "retained"} and job["quality"] is None
+    assert not any(c.task.startswith("rewrite_validation") for c in fake_llm.calls)
     assert original in (await client.get(url + "/download?format=txt", headers=headers)).text
+    retry = url + "/sections/0/validate"
+    assert (await client.post(retry, headers=headers)).status_code == 422
+    fresh = ("Tell people what information you collect and why. Explain who may see it, what you'll do with it "
+             "and how long you'll keep it. Where required, obtain consent or identify another lawful basis.")
+    monkeypatch.setattr(conftest, "fake_text", lambda _: fresh)
+    result = (await client.post(retry, headers=headers)).json()
+    assert result["sections"][0]["rewritten"] == fresh and result["quality"]["sections_checked"] == 1
+    assert not result["sections"][0].get("kept_original")
     edited = await client.patch(url + "/sections/0", headers=headers, json={"rewritten": "My own wording."})
     assert not edited.json()["sections"][0].get("kept_original")
 
 
-async def test_rewrite_job_end_to_end(client, monkeypatch):
+@pytest.fixture
+def paper_drafts(monkeypatch):
     def rewrite(req):
         return {
             "Abstract": "Choosing a process can be difficult. We rank the options using 6 criteria.",
@@ -228,6 +277,9 @@ async def test_rewrite_job_end_to_end(client, monkeypatch):
         }[req.messages[-1].content.split("Section or cell: ")[1].splitlines()[0]]
 
     monkeypatch.setattr(conftest, "fake_text", rewrite)
+
+
+async def test_rewrite_job_end_to_end(client, paper_drafts):
     h = await register(client)
     files = {"file": ("paper.txt", PAPER.encode(), "text/plain")}
     r = await client.post("/api/v1/rewrite/jobs", files=files, data={"mode": "full"}, headers=h)
@@ -259,7 +311,37 @@ async def test_rewrite_job_end_to_end(client, monkeypatch):
     assert (await client.get(f"/api/v1/rewrite/jobs/{job_id}", headers=other)).status_code == 404
 
 
-async def test_recheck_improves_section_using_prior_feedback(client, fake_llm):
+@pytest.mark.parametrize("invalid_review", [False, True])
+async def test_review_falls_back_only_for_provider_failure(client, fake_llm, monkeypatch, invalid_review):
+    from app.services.llm.router import get_router
+
+    groq = conftest.FakeProvider()
+    groq.name, groq.is_local = "groq", False
+    local = conftest.FakeProvider()
+    get_router().providers.update(groq=groq, ollama=local)
+    original = fake_llm.complete
+
+    async def first(req, model):
+        response = await original(req, model)
+        if req.json_mode:
+            response.text = "{}" if invalid_review else response.text.replace('"pass"', '"needs_improvement"')
+        return response
+
+    monkeypatch.setattr(fake_llm, "complete", first)
+    headers = await register(client)
+    files = {"file": ("guide.txt", b"Guide\nIntroduction\nThis is very important.", "text/plain")}
+    created = await client.post("/api/v1/rewrite/jobs", files=files, headers=headers)
+    job = (await client.get("/api/v1/rewrite/jobs/" + created.json()["id"], headers=headers)).json()
+    assert job["status"] == "done"
+    assert not local.calls
+    assert [r.task for r in fake_llm.calls] == ["rewrite_validation_openai"]
+    assert [r.task for r in groq.calls] == (["paper_rewrite", "rewrite_validation_groq"] if invalid_review
+                                            else ["paper_rewrite", "paper_rewrite"])
+    assert all(r.max_tokens == 1800 for r in [*fake_llm.calls, *groq.calls] if r.json_mode)
+    assert job["sections"][0]["quality"]["passed"] == invalid_review
+
+
+async def test_recheck_improves_section_using_prior_feedback(client, fake_llm, paper_drafts):
     h = await register(client, email="recheck@example.org")
     files = {"file": ("paper.txt", PAPER.encode(), "text/plain")}
     r = await client.post("/api/v1/rewrite/jobs", files=files, data={"mode": "full"}, headers=h)

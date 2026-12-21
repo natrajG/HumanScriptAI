@@ -11,6 +11,34 @@ class Paid(FakeProvider):
     is_local = False
 
 
+class Groq(Paid):
+    name = "groq"
+
+
+async def test_rewrites_only_use_groq_then_openai(monkeypatch):
+    monkeypatch.setattr(settings, "llm_routing_policy", "local_first")
+    local, openai, groq = FakeProvider(), Paid(), Groq()
+    router = ModelRouter({"ollama": local, "groq": groq, "openai": openai, "compat": Paid()})
+    request = req(task="paper_rewrite")
+    assert (await router.complete(request, allow_paid=True)).provider == "groq"
+    assert not openai.calls
+
+    async def unavailable(*args):
+        raise LLMError("Unavailable", retryable=False)
+
+    monkeypatch.setattr(groq, "complete", unavailable)
+    assert (await router.complete(request, allow_paid=True)).provider == "openai"
+    monkeypatch.setattr(openai, "complete", unavailable)
+    with pytest.raises(LLMError):
+        await router.complete(request, allow_paid=True)
+    with pytest.raises(LLMError):
+        await router.complete(request, allow_paid=False)
+    monkeypatch.setattr(settings, "llm_routing_policy", "local_only")
+    with pytest.raises(LLMError):
+        await router.complete(request, allow_paid=True)
+    assert not local.calls and not router.providers["compat"].calls
+
+
 class Failing(FakeProvider):
     async def complete(self, req, model):
         raise LLMError("down", retryable=False)

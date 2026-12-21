@@ -95,11 +95,13 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
         raise HTTPException(409, "Wait until the rewrite has finished")
     sm = request.app.state.sessionmaker
     sec = job["sections"][index]
+    if sec.get("kept_original") and (len(sec["original"].split()) > 1500 or len(sec["original"]) > 9000):
+        raise HTTPException(422, "This section is too long to retry as one passage. Split it into shorter sections.")
     ctx = AIContext(user_id=uuid.UUID(job["user_id"]), project_id=None, agent="academic_quality_reviewer",
                     task="rewrite_validation", allow_paid=True)
     async with sm() as db:
         paid_ok = await _paid_allowed(db, ctx)
-        if paid_ok and (pr.collect_review_feedback(sec) or sec.get("kept_original")):
+        if sec.get("kept_original") or (paid_ok and pr.collect_review_feedback(sec)):
             # A previous review already left concrete feedback on this exact text: address it before re-scoring,
             # so "Re-check" actually improves the section instead of just re-grading the same words.
             from app.services.ai import complete
@@ -110,6 +112,8 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
                 return resp
 
             improved = await pr.improve_section(complete_fn, sec, job["mode"], job["title"])
+            if not improved and sec.get("kept_original"):
+                raise HTTPException(422, "Retry did not produce a faithful new draft. Original text retained.")
             if improved:
                 text, model = improved
                 sec["rewritten"] = text

@@ -31,7 +31,7 @@ This guide groups the tool into **20 user-facing feature areas: 5 primary servic
 | 13 | Reference management | Adds references manually, imports by DOI, verifies metadata, handles duplicates and exports BibTeX. | Project **References** |
 | 14 | Citation insertion and evidence mapping | Inserts project citations and displays mapped claims with available supporting passages for review. | **Write > Citations**, **References > Evidence map** |
 | 15 | Project and section quality review | Provides section feedback and multi-agent manuscript review with criteria, issues and review history. | **Write > Quality / Technical**, project **Quality Review** |
-| 16 | Multi-model rewrite quality checks | Reviews natural wording, fit with the author's voice and audience, clarity, flow, meaning and citations. | Completed sections in **Rewrite My Paper** |
+| 16 | Rewrite quality checks | Reviews natural wording, fit with the author's voice and audience, clarity, flow, meaning and citations. | Completed sections in **Rewrite My Paper** |
 | 17 | Author roles and comments | Maintains author information and role-based editing/comment permissions; supports section comments. | Project **Overview > Authors**, **Write > Comments** |
 | 18 | Version history and restore | Lets authors inspect available saved section versions and restore an earlier version as a new version. Assessment snapshots separately preserve the exact text analyzed. | **Write > History**, **Assessments > Assessment History** |
 | 19 | Exports and AI-use transparency | Produces manuscript files, shows export history and provides project AI-use information and suggested disclosure text. Assessment reports and rewrite files have their own download controls. | Project **Export**, **Rewrite My Paper**, **Assess Document** |
@@ -66,6 +66,8 @@ You can watch the rewrite demonstration without signing in at `/demo`. The publi
 
 **Flow:** Upload -> choose rewrite mode -> process sections -> compare -> edit and review -> download.
 
+Rewrite My Paper uses Groq for initial drafts and corrective rewrites, with OpenAI as the fallback. OpenAI reviews drafts and revisions, with Groq as the fallback if OpenAI is unavailable or returns an invalid review. A low rating triggers revision, not a switch of reviewers. This workflow requires paid-model access and remaining quota. It never uses Ollama.
+
 1. Choose **Rewrite My Paper** from the sidebar.
 2. Upload a **PDF, TXT or MD** file using the file picker or drop area. The current screen accepts text-based papers up to **15,000 words**.
 3. Choose **Full rewrite** to re-express the prose, or **Light polish** for smaller wording and flow changes. Full rewrite checks for copied or nearly identical wording and retries once. If neither attempt produces a sufficiently different draft that passes preservation checks, the original passage stays in the download and the section is flagged for review. Wording overlap is not a measure of authorship.
@@ -73,10 +75,11 @@ You can watch the rewrite demonstration without signing in at `/demo`. The publi
 5. Follow the progress until rewriting completes. This is a whole-paper workflow, not merely an abstract generator.
 6. Compare the original and rewritten content side by side, section by section. Check that the extracted title, author information, section boundaries and references are correct.
 7. Inspect citations, numerical values, terminology and meaning. Preservation checks help, but they do not remove the need for author review. The reference list is intended to remain unchanged.
-8. Review the section **Quality check** details when available. Natural wording, voice, meaning and citation integrity must each meet the pass mark, even if the overall score is high. Eligible sections that fail get one automatic revision attempt, which can use additional model tokens. The app keeps the revision only if it passes a new review without lowering those four scores. If reviewers are unavailable, check the wording yourself.
+8. Review the section **Quality check** details when available. Sections flagged **Original retained** or **Partly rewritten** are excluded from the editorial average. Choose **Retry rewrite** for a new attempt before downloading. Natural wording, voice, meaning and citation integrity must each meet the pass mark, even if the average is high. Eligible sections that fail get one automatic revision attempt, which can use additional model tokens. The app keeps the revision only if it passes a new review without lowering those four scores. If reviewers are unavailable, check the wording yourself.
 9. Make any necessary edits and save them. Editing a reviewed section makes its previous quality result stale; use **Re-check** when available to review the edited version.
 10. When **Your rewritten paper is ready** appears, download **DOCX**, **PDF** or **TXT** directly from the rewrite page. **Original text** downloads the extracted original, not the rewritten output.
-11. Optionally click **Assess output** to create an independent assessment of the completed rewrite. This does not rewrite the text again.
+11. Choose **Check Humanization** beside the download buttons to see the natural wording score out of 100, weighted by draft word count. The panel shows which sections have current ratings and links to sentence highlights. This is an editorial rating, not a percentage of human authorship.
+12. Optionally click **Assess output** to create an independent assessment of the completed rewrite. This does not rewrite the text again.
 
 **PDF layout:** For detected grid tables, descriptive cells appear as separate sections for rewriting and editing. Headers, short labels and numeric cells stay in place. PDF and DOCX downloads rebuild the tables and include detected diagrams and complex merged tables as images. TXT uses tabs between cells and a placeholder for images. Check the download for borderless tables, equations and complex graphics; spacing and page breaks can change.
 
@@ -242,7 +245,7 @@ Assessment deletion removes that input and its associated reports/feedback, not 
 | Service | Changes text? | Purpose | Not a guarantee of |
 |---|---|---|---|
 | Humanizer / full-paper rewrite | Produces revised text; project revisions require acceptance | Improve wording and readability | Human authorship or detector results |
-| Multi-model rewrite quality check | No | Compare original/revised sections and review writing quality | Approval by GPTZero, Turnitin or every configured model |
+| Rewrite quality check | No | Compare original/revised sections and review writing quality | Approval by GPTZero, Turnitin or every configured model |
 | Project Quality Review | No; authors apply corrections | Review a manuscript using project context and explicit criteria | Scientific validity or journal acceptance |
 | AI Writing Indicators | No | Describe measurable writing patterns | A validated AI/human classification |
 | Academic Quality Assessment | No | Run a separate documented checklist on a fixed input | Comprehensive academic or scientific evaluation |

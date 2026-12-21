@@ -14,6 +14,8 @@ from app.services.llm.providers import build_providers
 log = get_logger(__name__)
 
 _PAID_ORDER = ("openai", "groq", "anthropic", "gemini", "compat")
+REWRITE_PROVIDERS = ("groq", "openai")
+REVIEW_PROVIDERS = ("openai", "groq")
 
 
 def _parse_pricing(spec: str) -> dict[str, tuple[float, float]]:
@@ -50,7 +52,22 @@ class ModelRouter:
     def __init__(self, providers: dict[str, LLMProvider] | None = None):
         self.providers = providers if providers is not None else build_providers()
 
-    def candidates(self, tier: Tier, allow_paid: bool, prefer_paid: bool = False) -> list[Candidate]:
+    def rewrite_providers(self, tier: Tier, allow_paid: bool, *, review: bool = False) -> list[str]:
+        if not allow_paid or settings.llm_routing_policy == "local_only":
+            return []
+        order = REVIEW_PROVIDERS if review else REWRITE_PROVIDERS
+        return [name for name in order
+                if (p := self.providers.get(name)) and not p.is_local and p.configured() and p.model_for(tier)]
+
+    def candidates(self, tier: Tier, allow_paid: bool, prefer_paid: bool = False, *, task: str = "") -> list[Candidate]:
+        if task == "paper_rewrite" or task.startswith("rewrite_validation"):
+            if not allow_paid:
+                raise LLMError("Rewrite Paper requires an active account with paid tokens remaining.", retryable=False)
+            names = self.rewrite_providers(tier, allow_paid, review=task.startswith("rewrite_validation"))
+            if not names:
+                raise LLMError("Rewrite Paper requires OpenAI or Groq. Neither is available.", retryable=False)
+            return [Candidate(self.providers[name], model) for name in names
+                    if (model := self.providers[name].model_for(tier))]
         local: list[Candidate] = []
         for name in ("ollama",):
             p = self.providers.get(name)
@@ -74,10 +91,12 @@ class ModelRouter:
 
     async def complete(self, req: LLMRequest, *, allow_paid: bool = False) -> LLMResponse:
         last: Exception | None = None
-        for cand in self.candidates(req.tier, allow_paid, req.prefer_paid):
+        for cand in self.candidates(req.tier, allow_paid, req.prefer_paid, task=req.task):
             for attempt in range(settings.llm_max_retries + 1):
                 try:
                     resp = await cand.provider.complete(req, cand.model)
+                    if req.task == "paper_rewrite" and not resp.text.strip():
+                        raise LLMError("Empty rewrite response", retryable=False)
                     if req.json_mode:
                         resp.json()  # validate; raises LLMError (retryable) if malformed
                     resp.cost_usd = estimate_cost(cand.provider, cand.model, resp.usage.prompt_tokens,
@@ -96,7 +115,7 @@ class ModelRouter:
                      result_holder: list[StreamResult] | None = None) -> AsyncIterator[str]:
         """Streams tokens. Falls back to the next candidate only if nothing was emitted yet."""
         last: Exception | None = None
-        for cand in self.candidates(req.tier, allow_paid, req.prefer_paid):
+        for cand in self.candidates(req.tier, allow_paid, req.prefer_paid, task=req.task):
             result = StreamResult(cand.provider.name, cand.model)
             emitted = False
             try:

@@ -21,7 +21,7 @@ export interface QualityReviewer {
 }
 
 export interface SectionQuality {
-  status: "ok" | "unavailable" | "disabled" | "stale";
+  status: "ok" | "unavailable" | "disabled" | "stale" | "retained";
   score?: number;
   scores?: QualityScores;
   passed?: boolean;

@@ -328,7 +328,18 @@ async def load_layout(job: dict) -> None:
 
 async def load_job(job_id: str) -> dict | None:
     raw = await get_redis().get(_key(job_id))
-    return json.loads(raw) if raw else None
+    if not raw:
+        return None
+    job = json.loads(raw)
+    # Older jobs graded retained prose against itself. Do not surface those scores.
+    if any(s.get("kept_original") and (s.get("quality") or {}).get("status") == "ok" for s in job["sections"]):
+        from app.services.quality.rewrite_validation import summarize
+
+        for sec in job["sections"]:
+            if sec.get("kept_original"):
+                sec["quality"] = {"status": "retained"}
+        job["quality"] = summarize(job["sections"])
+    return job
 
 
 def new_job(user_id: uuid.UUID, filename: str, paper: ParsedPaper, mode: str) -> dict:
@@ -392,6 +403,14 @@ def _preservation_issues(original: str, revised: str) -> list[str]:
 
 
 PRIOR_CONTEXT_WORDS = 400
+_QUESTION_FRAME = re.compile(
+    r"^\s*what (?:does|is) (?:this|the) question\b[^?]*\?\s*(?:it|the question|this question)\s+"
+    r"(?:asks|inquires|seeks|is asking|wants to know)\b", re.I,
+)
+_QUALIFIERS = re.compile(
+    r"\b(?:may|might|could|can|possibly|potentially|allowed to|subject to|unless|where required|when required)\b",
+    re.I,
+)
 
 
 def _too_similar(original: str, revised: str) -> bool:
@@ -420,6 +439,15 @@ _RECAST = ("The last draft followed the source too closely. Start again from the
            "structure and focus, not just individual words. Keep technical terms and qualifications intact.")
 
 
+def _rewrite_feedback(original: str, draft: str) -> str | None:
+    if _QUESTION_FRAME.match(draft):
+        return ("Ask the underlying question directly. Remove the introductory question about the question "
+                "and its explanation. Put examples in a separate sentence.")
+    if _too_similar(original, draft):
+        return _RECAST
+    return None
+
+
 def build_request(text: str, mode: str, strict_note: str | None = None, prior_context: str | None = None,
                   feedback: str | None = None, *, title: str = "", heading: str = "") -> LLMRequest:
     user = (f"Document: {title[:200]}\nSection or cell: {heading[:250]}\n"
@@ -427,6 +455,12 @@ def build_request(text: str, mode: str, strict_note: str | None = None, prior_co
             "Hard rules: keep every citation marker such as [1], [2], [3]-[5] exactly as written and attached to "
             "the same claim; keep every number, unit, equation symbol and technical term; do not add facts; keep "
             "paragraph breaks, warnings and labels such as 'Important:'; keep lines starting with '### ' unchanged.")
+    if mode == "full" and _QUESTION_FRAME.match(text):
+        user += "\nAsk the underlying question directly, without describing what the question asks."
+    qualifiers = list(dict.fromkeys(_QUALIFIERS.findall(text)))
+    if qualifiers:
+        user += (f"\nKeep these qualifiers attached to their original claims: {', '.join(qualifiers)}. "
+                 "Restructure the surrounding prose, not the legal conditions.")
     if strict_note:
         user += f"\nCorrect the previous attempt. Preserve the original's {strict_note}."
     if prior_context:
@@ -450,10 +484,12 @@ async def rewrite_chunk(complete_fn, text: str, mode: str, prior_context: str | 
         revised = _clean_output(resp.text)
         model = f"{resp.provider}:{resp.model}"
         note = ", ".join(_preservation_issues(text, revised))
-        if mode == "full" and _too_similar(text, revised):
-            feedback = _RECAST
-        elif not note:
+        feedback = _rewrite_feedback(text, revised) if mode == "full" else None
+        if not note and not feedback:
             return revised, None, model
+        if note:
+            feedback = (f"{feedback or ''}\nRepair this draft using the source below. Restore the missing "
+                        f"details without reverting the rest of the wording:\n{revised[:4000]}")
     if not note:
         return text, "Kept original: both attempts failed to produce a sufficiently different, faithful rewrite.", model
     return text, f"Kept original: could not preserve {note}.", model
@@ -482,8 +518,9 @@ async def improve_section(complete_fn, sec: dict, mode: str, title: str = "") ->
     """Revise a section's current rewritten text using its own reviewers' feedback. Returns None if there is no
     actionable feedback, or if the revision would drop citations/numbers/content (original is kept untouched)."""
     feedback = collect_review_feedback(sec)
-    if mode == "full" and not sec.get("edited") and _too_similar(sec["original"], sec["rewritten"]):
-        feedback.append(_RECAST)
+    full = mode == "full" and not sec.get("edited")
+    if full and (issue := _rewrite_feedback(sec["original"], sec["rewritten"])):
+        feedback.append(issue)
     if not feedback and (sec.get("quality") or {}).get("passed") is not False:
         return None
     text = sec["rewritten"] if sec.get("edited") else sec["original"]
@@ -495,7 +532,7 @@ async def improve_section(complete_fn, sec: dict, mode: str, title: str = "") ->
     resp = await complete_fn(build_request(text, mode, feedback=comments, title=title, heading=sec["heading"]))
     revised = _clean_output(resp.text)
     if (len(revised) > 9000 or _preservation_issues(text, revised) or revised == sec["rewritten"]
-            or (mode == "full" and not sec.get("edited") and _too_similar(text, revised))):
+            or (full and _rewrite_feedback(text, revised))):
         return None
     return revised, f"{resp.provider}:{resp.model}"
 
@@ -504,14 +541,14 @@ async def validate_section(sessionmaker, job: dict, sec: dict, paid_ok: bool) ->
     from app.services.quality import rewrite_validation as rv
 
     providers = rv.reviewer_providers(paid_ok)
-    if not providers:
-        sec["quality"] = {"status": "disabled"}
+    if sec.get("kept_original"):
+        sec["quality"] = {"status": "retained"}
+    elif not providers:
+        sec["quality"] = {"status": "unavailable" if rv.settings.multi_model_validation_enabled else "disabled"}
     else:
         sec["quality"] = await rv.review_section(sessionmaker, uuid.UUID(job["user_id"]), sec["heading"],
                                                  sec["original"], sec["rewritten"] or sec["original"], providers,
                                                  title=job["title"])
-        if sec["quality"]["status"] == "ok" and sec.get("kept_original"):
-            sec["quality"]["passed"] = False
     job["quality"] = rv.summarize(job["sections"])
 
 
@@ -520,7 +557,8 @@ async def _revise_failed_section(sessionmaker, job: dict, sec: dict, paid_ok: bo
     from app.services.quality import rewrite_validation as rv
 
     old = sec["quality"]
-    if old.get("passed") is not False or sec.get("edited") or any(c["note"] for c in sec["chunks"]):
+    if (old.get("status") != "ok" or old.get("passed") is not False or sec.get("edited")
+            or any(c["note"] for c in sec["chunks"])):
         return
 
     async def generate(req):
@@ -535,10 +573,10 @@ async def _revise_failed_section(sessionmaker, job: dict, sec: dict, paid_ok: bo
     if not improved:
         return
     text, model = improved
-    providers = [r["provider"] for r in old["reviewers"] if "error" not in r]
+    providers = rv.reviewer_providers(paid_ok)
     new = await rv.review_section(sessionmaker, uuid.UUID(job["user_id"]), sec["heading"], sec["original"],
                                   text, providers, title=job["title"])
-    if (not new.get("passed") or new["score"] < old["score"] or any("error" in r for r in new["reviewers"])
+    if (not new.get("passed") or new["score"] < old["score"]
             or any(new["scores"][key] < old["scores"][key] for key in rv.REQUIRED_SCORES)):
         return
     sec.update(rewritten=text, quality=new, auto_revised=True)
@@ -548,7 +586,7 @@ async def _revise_failed_section(sessionmaker, job: dict, sec: dict, paid_ok: bo
 
 
 async def validate_job(sessionmaker, job: dict, paid_ok: bool) -> None:
-    """Independent multi-model review of every rewritten section (skips already reviewed ones on resume)."""
+    """Review each rewritten section, skipping completed reviews on resume."""
     targets = [s for s in job["sections"] if not s["verbatim"] and not s.get("quality")]
     if not targets:
         return
@@ -613,9 +651,9 @@ async def run_rewrite(sessionmaker, job_id: str) -> None:
                         if model not in job["models"]:
                             job["models"].append(model)
                     except LLMError as e:
-                        text = ch["original"]
-                        ch.update(rewritten=text, note=f"Kept original: AI error ({str(e)[:120]})",
-                                  status="done")
+                        sec["status"] = "pending"
+                        raise LLMError("Rewrite stopped. Check your available tokens and OpenAI or Groq "
+                                       "availability.", retryable=False) from e
                     prior_text = (prior_text + "\n\n" + text).strip()
                     job["progress"]["done"] += 1
                     await save_job(job)
