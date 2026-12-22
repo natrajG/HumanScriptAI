@@ -9,7 +9,12 @@ test("paste, follow job status, inspect changes and download on mobile (fixture 
     id: "example", title: "Test", filename: "pasted.txt", mode: "standard", word_count: 5,
     status: "done", stage: "done", models: [], progress: { done: 1, total: 1 },
     analysis: { profile: "scientific", inferred: false },
-    sections: [{ index: 0, heading: "Text", status: "done", original, rewritten, verbatim: false, chunks: [] }],
+    quality: { score: 93, threshold: 72, models: ["groq:reviewer"], sections_checked: 1, sections_passed: 1 },
+    sections: [{ index: 0, heading: "Text", status: "done", original, rewritten, verbatim: false, chunks: [],
+      quality: { status: "ok", passed: true, score: 93, pass_votes: 1, reviewers: [{ provider: "groq", model: "reviewer" }] },
+      assessment: { independent_review: true, overall_status: "unavailable", recommendations: [],
+        dimensions: { readability: { status: "unavailable", issues: [], score: null } } },
+    }],
   };
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/api/v1/**", async route => {
@@ -42,6 +47,8 @@ test("paste, follow job status, inspect changes and download on mobile (fixture 
   await page.getByLabel("Writing profile").selectOption("scientific");
   await page.getByTestId("rewrite-start").click();
   await expect(page.getByText("2. Rewriting complete")).toBeVisible();
+  await expect(page.getByTestId("rewrite-quality-0")).toContainText("Assessment incomplete");
+  await expect(page.getByTestId("rewrite-quality-summary")).toContainText("0/1 editable sections passed all checks");
   await page.getByLabel("Highlight new wording").check();
   await expect(page.locator("mark")).toHaveText("measured");
   const download = page.waitForEvent("download");

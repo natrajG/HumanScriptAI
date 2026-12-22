@@ -33,7 +33,11 @@ async def test_pasted_editorial_job(client, fake_llm):
     section = job["sections"][0]
     assert section["original"] == source and section["rewritten"] == source.replace("very ", "")
     assert len(section["assessment"]["dimensions"]) == 10
-    assert section["assessment"]["dimensions"]["grammar"]["status"] == "unavailable"
+    assert section["assessment"]["dimensions"]["grammar"]["status"] == "passed"
+    assert section["assessment"]["dimensions"]["readability"]["status"] == "unavailable"
+    assert section["assessment"]["overall_status"] == "unavailable"
+    assert section["assessment"]["integrity"]["numerical_integrity"]["status"] == "passed"
+    assert "groq:independent-review" in job["unpriced_models"]
     assert (await client.get(link + "/download?format=txt", headers=h)).text.count("3 mg [2]") == 1
 
 
@@ -60,6 +64,203 @@ async def test_word_layout_roundtrip(client):
     assert result.tables[0].cell(1, 1).text == "The material was dry after heating."
     assert "- Check the small samples." in [p.text for p in result.paragraphs]
     assert result.paragraphs[-1].text == "[1] Very dry, 2020."
+    from app.services.paper_rewrite import get_redis
+
+    public = (await client.get(link, headers=h)).json()
+    assert "layout" not in public and "user_id" not in public
+    for suffix in ("", ":layout"):
+        assert 0 < await get_redis().ttl("rewrite:" + public["id"] + suffix) <= 7 * 86400
+
+
+async def test_document_limit_and_exports(client, auth):
+    source = "We kept the sample in a very dry place overnight. " * 1500
+    url = "/api/v1/rewrite/jobs"
+    response = await client.post(url, headers=auth, data={"text": source, "mode": "light"})
+    assert response.status_code == 201
+    link = url + "/" + response.json()["id"]
+    job = (await client.get(link, headers=auth)).json()
+    assert job["word_count"] == 15000 and job["status"] == "done"
+    assert job["coverage"] == {"assessed": 1, "unavailable": 0, "retained": 0}
+    for fmt in ("txt", "pdf", "docx"):
+        export = await client.get(link + "/download?format=" + fmt, headers=auth)
+        assert export.status_code == 200
+        if fmt == "pdf":
+            from pypdf import PdfReader
+
+            text = " ".join(p.extract_text() for p in PdfReader(BytesIO(export.content)).pages)
+        elif fmt == "docx":
+            text = " ".join(p.text for p in Document(BytesIO(export.content)).paragraphs)
+        else:
+            text = export.text
+        assert text.count("overnight.") == 1500 and "very" not in text
+
+
+async def test_interruption_resume_parallel_jobs_and_charges(client, auth, sessionmaker, fake_llm, monkeypatch, db):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.models import AIGenerationLog, Subscription
+    from app.services import paper_rewrite as pr
+    from app.services.dispatch import get_dispatcher
+    from app.services.llm.router import PRICING
+
+    async def defer(job_id):
+        return None
+
+    monkeypatch.setattr(get_dispatcher(), "rewrite", defer)
+    for model in ("fake-standard", "independent-review"):
+        monkeypatch.setitem(PRICING, model, (1, 2))
+    ids = []
+    for subject in ("pressure", "temperature"):
+        source = f"We checked the very small change in {subject}. " * 100
+        res = await client.post("/api/v1/rewrite/jobs", headers=auth, data={"text": source, "mode": "standard"})
+        ids.append(res.json()["id"])
+    save = pr.save_job
+
+    async def interrupt(job):
+        await save(job)
+        if job["progress"]["done"] == 1:
+            raise asyncio.CancelledError
+
+    with monkeypatch.context() as m:
+        m.setattr(pr, "save_job", interrupt)
+        with pytest.raises(asyncio.CancelledError):
+            await pr.run_rewrite(sessionmaker, ids[0])
+    assert (await pr.load_job(ids[0]))["progress"]["done"] == 1
+    await asyncio.gather(*(pr.run_rewrite(sessionmaker, uid) for uid in ids))
+    await pr.run_rewrite(sessionmaker, ids[0])
+    jobs = [await pr.load_job(uid) for uid in ids]
+    assert all(j["status"] == "done" for j in jobs)
+    expected = sum(j["progress"]["total"] for j in jobs) + 2
+    logs = (await db.scalars(select(AIGenerationLog))).all()
+    sub = await db.scalar(select(Subscription))
+    assert len(fake_llm.calls) == len(logs) == expected
+    assert sub.paid_tokens_used == 150 * expected
+    assert sum(entry.cost_usd for entry in logs) == pytest.approx(0.0002 * expected)
+    assert sub.cost_usd_period == pytest.approx(0.0002 * expected)
+
+
+@pytest.mark.parametrize("failure", ["self", "incomplete", "unsafe", "swap"])
+async def test_review_coverage_and_fallback(client, auth, monkeypatch, failure):
+    from app.services.llm.router import get_router
+
+    fake_json = conftest.fake_json
+
+    def review(task, req):
+        data = fake_json(task, req)
+        if failure == "incomplete":
+            del data["scores"]["grammar"]
+        if failure == "unsafe":
+            data["scores"]["factual_consistency"] = 20
+        return data
+
+    monkeypatch.setattr(conftest, "fake_json", review)
+    if failure == "self":
+        monkeypatch.setattr(get_router().providers["groq"], "model_for", lambda tier: "vendor/fake-standard")
+    if failure == "swap":
+        monkeypatch.setattr(conftest, "fake_text", lambda req: "Group B gained 5 mg [1]. Group A gained 3 mg [2].")
+    source = "Group A gained 5 mg [1]. Group B gained 3 mg [2]."
+    url = "/api/v1/rewrite/jobs"
+    created = await client.post(url, headers=auth, data={"text": source, "mode": "standard"})
+    job = (await client.get(url + "/" + created.json()["id"], headers=auth)).json()
+    section = job["sections"][0]
+    expected = "retained" if failure in {"unsafe", "swap"} else "unavailable"
+    assert section["assessment"]["status"] == expected and job["coverage"][expected] == 1
+    assert not section["quality"].get("passed") and job["quality"] is None
+    assert section["rewritten"] == source
+
+
+async def test_paper_structure_recorded_before_draft(client, auth, fake_llm):
+    url = "/api/v1/rewrite/jobs"
+    source = "It is important to note that the lecture was very short and the audience was silent."
+    created = await client.post(url, headers=auth, data={"text": source, "mode": "standard"})
+    job = (await client.get(url + "/" + created.json()["id"], headers=auth)).json()
+    section = job["sections"][0]
+    proposal = section["assessment"]["structures"][0]
+    assert proposal["reasons"] and proposal["proposal"] in fake_llm.calls[0].messages[-1].content
+    assert section["rewritten"] == proposal["proposal"].replace("very ", "")
+
+
+async def test_exhausted_quota_blocks_drafting_and_review(client, auth, fake_llm, db):
+    from sqlalchemy import select
+
+    from app.models import Subscription
+
+    sub = await db.scalar(select(Subscription))
+    sub.paid_tokens_used = sub.monthly_token_quota
+    await db.commit()
+    url = "/api/v1/rewrite/jobs"
+    response = await client.post(url, headers=auth, data={"text": "The lecture was very short and clear."})
+    assert response.status_code == 201
+    job = (await client.get(url + "/" + response.json()["id"], headers=auth)).json()
+    assert job["status"] == "error" and job["coverage"]["unavailable"] == 1
+    assert not fake_llm.calls
+
+
+async def test_author_text_never_replaced_by_rechecks(client, auth, fake_llm):
+    url = "/api/v1/rewrite/jobs"
+    created = await client.post(url, headers=auth, data={"text": "The meeting was very short.", "mode": "standard"})
+    link = url + "/" + created.json()["id"] + "/sections/0"
+    edit = "The meeting was very brief, according to our notes."
+    updated = await client.patch(link, headers=auth, json={"rewritten": edit})
+    assert updated.json()["coverage"]["unavailable"] == 1
+    count = len(fake_llm.calls)
+    for _ in range(2):
+        reviewed = await client.post(link + "/validate", headers=auth)
+        assert reviewed.json()["sections"][0]["rewritten"] == edit
+    assert all(call.json_mode for call in fake_llm.calls[count:])
+
+
+async def test_redis_checkpoint_outage_and_export_recovery(client, auth, sessionmaker, monkeypatch, fake_llm):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.services import paper_rewrite as pr
+    from app.services.dispatch import get_dispatcher
+
+    async def defer(job_id):
+        return None
+
+    monkeypatch.setattr(get_dispatcher(), "rewrite", defer)
+    source = r"The café used $E = \sum_{i=1}^{n} \alpha_i^2$ to record the change in Δ [3]."
+    url = "/api/v1/rewrite/jobs"
+    created = await client.post(url, headers=auth, data={"text": source, "mode": "light"})
+    uid = created.json()["id"]
+    save = pr.save_job
+
+    async def outage(job):
+        if job["stage"] == "structure":
+            raise RedisConnectionError("staging fault")
+        await save(job)
+
+    with monkeypatch.context() as m:
+        m.setattr(pr, "save_job", outage)
+        with pytest.raises(RedisConnectionError):
+            await pr.run_rewrite(sessionmaker, uid)
+    assert not fake_llm.calls and (await pr.load_job(uid))["stage"] == "evidence"
+    assert await pr.run_rewrite(sessionmaker, uid)
+    link = f"{url}/{uid}/download"
+
+    def fail(blocks):
+        raise OSError("private manuscript")
+
+    with monkeypatch.context() as m:
+        m.setattr(pr, "_to_pdf", fail)
+        failed = await client.get(link + "?format=pdf", headers=auth)
+        assert failed.status_code == 503 and "private manuscript" not in failed.text
+    assert (await client.get(link + "?format=pdf", headers=auth)).content.startswith(b"%PDF")
+    for version in ("original", "rewritten"):
+        assert source in (await client.get(link + f"?format=txt&version={version}", headers=auth)).text
+
+
+async def test_manual_numerical_change_cannot_pass_review(client, auth):
+    url = "/api/v1/rewrite/jobs"
+    created = await client.post(url, headers=auth, data={"text": "The sample weighed 3 mg [1].", "mode": "light"})
+    section = f"{url}/{created.json()['id']}/sections/0"
+    await client.patch(section, headers=auth, json={"rewritten": "The sample weighed 3 kg [1]."})
+    checked = (await client.post(section + "/validate", headers=auth)).json()["sections"][0]
+    assert checked["assessment"]["integrity"]["numerical_integrity"]["status"] == "failed"
+    assert checked["assessment"]["overall_status"] == "failed" and not checked["quality"]["passed"]
 
 
 async def test_long_review_and_duplicate_delivery(client, sessionmaker, fake_llm, monkeypatch):
@@ -92,7 +293,11 @@ def rewrite_provider(fake_llm, monkeypatch):
 
     monkeypatch.setattr(fake_llm, "name", "openai")
     monkeypatch.setattr(fake_llm, "is_local", False)
-    monkeypatch.setattr(get_router(), "providers", {"openai": fake_llm})
+    reviewer = conftest.FakeProvider()
+    reviewer.name, reviewer.is_local = "groq", False
+    reviewer.calls = fake_llm.calls
+    monkeypatch.setattr(reviewer, "model_for", lambda tier: "independent-review")
+    monkeypatch.setattr(get_router(), "providers", {"openai": fake_llm, "groq": reviewer})
 
 
 PAPER = """A Transparent Framework for Process Selection
@@ -692,11 +897,12 @@ async def test_rewrite_job_end_to_end(client, paper_drafts):
 
 
 @pytest.mark.parametrize("invalid_review", [False, True])
-async def test_review_falls_back_only_for_provider_failure(client, fake_llm, monkeypatch, invalid_review):
+async def test_review_never_falls_back_to_writer(client, fake_llm, monkeypatch, invalid_review):
     from app.services.llm.router import get_router
 
     groq = conftest.FakeProvider()
     groq.name, groq.is_local = "groq", False
+    monkeypatch.setattr(groq, "model_for", lambda tier: "independent-review")
     local = conftest.FakeProvider()
     get_router().providers.update(groq=groq, ollama=local)
     original = groq.complete
@@ -715,10 +921,11 @@ async def test_review_falls_back_only_for_provider_failure(client, fake_llm, mon
     assert job["status"] == "done"
     assert not local.calls
     assert [r.task for r in groq.calls] == ["rewrite_validation_groq"]
-    assert [r.task for r in fake_llm.calls] == (["paper_rewrite", "rewrite_validation_openai"] if invalid_review
+    assert [r.task for r in fake_llm.calls] == (["paper_rewrite"] if invalid_review
                                                 else ["paper_rewrite", "paper_rewrite"])
     assert all(r.max_tokens == 1800 for r in [*fake_llm.calls, *groq.calls] if r.json_mode)
-    assert job["sections"][0]["quality"]["passed"] == invalid_review
+    assert not job["sections"][0]["quality"].get("passed")
+    assert job["coverage"]["unavailable"] == int(invalid_review)
 
 
 async def test_recheck_improves_section_using_prior_feedback(client, fake_llm, paper_drafts):

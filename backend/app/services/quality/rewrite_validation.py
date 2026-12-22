@@ -1,4 +1,4 @@
-"""Editorial review of rewritten sections with OpenAI as the fallback for Groq."""
+"""Editorial review restricted to a provider and model distinct from the writers."""
 
 from __future__ import annotations
 
@@ -43,10 +43,47 @@ REVIEWER_SYSTEM = (
 )
 
 
-def reviewer_providers(paid_allowed: bool) -> list[str]:
-    if not settings.multi_model_validation_enabled:
+def _independent(name: str, model: str, writers: list[str]) -> bool:
+    if not writers or not name or not model:
+        return False
+    for writer in writers:
+        provider, _, writer_model = writer.partition(":")
+        if not writer_model or provider == name or writer_model.split("/")[-1].lower() == model.split("/")[-1].lower():
+            return False
+    return True
+
+
+def section_writers(section: dict, job: dict) -> list[str]:
+    if section.get("writer"):
+        return [section["writer"]]
+    chunks = section.get("chunks", [])
+    if chunks and all(c.get("writer") for c in chunks):
+        return list(dict.fromkeys(c["writer"] for c in chunks))
+    return job.get("models", [])
+
+
+def independent_review(review: dict, writers: list[str]) -> bool:
+    models = [r for r in review.get("reviewers", []) if "error" not in r]
+    scores = review.get("scores") or {}
+    return (review.get("status") == "ok" and bool(models)
+            and all(_independent(r.get("provider", ""), r.get("model", ""), writers) for r in models)
+            and all(type(scores.get(k)) in (int, float) and 0 <= scores[k] <= 100
+                    for k in (*SCORE_KEYS, *EXTRA_SCORES)))
+
+
+def reviewer_providers(paid_allowed: bool, writers: list[str]) -> list[str]:
+    if not settings.multi_model_validation_enabled or not writers:
         return []
-    return get_router().rewrite_providers("standard", paid_allowed, review=True)
+    router = get_router()
+    providers = []
+    for name in router.rewrite_providers("standard", paid_allowed, review=True):
+        provider = router.editorial_provider(name)
+        model = provider.model_for("standard") if provider else None
+        if name != settings.llm_provider and settings.llm_validation_model:
+            model = settings.llm_validation_model
+        if model and _independent(name, model, writers):
+            providers.append(name)
+    return providers
 
 
 def _clamp(v) -> int:
@@ -57,7 +94,7 @@ def _clamp(v) -> int:
 
 
 async def review_section(sessionmaker, user_id: uuid.UUID, heading: str, original: str, rewritten: str,
-                         providers: list[str], *, title: str = "", context: str = "",
+                         providers: list[str], *, writers: list[str], title: str = "", context: str = "",
                          style: WritingStyle = "normal", mode: str = "full", profile: str = "professional") -> dict:
     from app.services.ai import AIContext, complete_json_with_provider
 
@@ -89,10 +126,12 @@ async def review_section(sessionmaker, user_id: uuid.UUID, heading: str, origina
                 data, entry = await complete_json_with_provider(db, ctx, system, user, provider_name=name,
                                                                 max_tokens=1800, temperature=0.1)
                 await db.commit()
+                if not _independent(name, entry.model, writers):
+                    return {"provider": name, "error": "Independent reviewer unavailable"}
                 if not isinstance(data, dict):
                     raise ValueError("reviewer did not return a JSON object")
                 scores = data.get("scores") if isinstance(data.get("scores"), dict) else {}
-                ratings = [data.get("score_overall"), *(scores.get(k) for k in SCORE_KEYS)]
+                ratings = [data.get("score_overall"), *(scores.get(k) for k in (*SCORE_KEYS, *EXTRA_SCORES))]
                 if (data.get("verdict") not in ("pass", "needs_improvement")
                         or not all(type(v) in (float, int) and 0 <= v <= 100 for v in ratings)):
                     return {"provider": name, "error": "Missing or invalid editorial scores"}
@@ -109,7 +148,7 @@ async def review_section(sessionmaker, user_id: uuid.UUID, heading: str, origina
                 return {"provider": name, "error": "Reviewer unavailable"}
 
     results = []
-    for name in reviewer_providers(bool(providers)):
+    for name in reviewer_providers(bool(providers), writers):
         if name not in providers:
             continue
         result = await _review_once(name)
@@ -128,7 +167,7 @@ async def review_section(sessionmaker, user_id: uuid.UUID, heading: str, origina
         "score": avg,
         "scores": scores,
         "passed": (avg >= threshold and pass_votes * 2 >= len(ok)
-                   and all(scores[k] >= threshold for k in (*REQUIRED_SCORES, *EXTRA_SCORES) if k in scores)),
+                   and all(scores[k] >= threshold for k in (*REQUIRED_SCORES, *EXTRA_SCORES))),
         "pass_votes": pass_votes,
         "threshold": threshold,
         "reviewers": results,
@@ -145,7 +184,8 @@ async def review_aligned(sessionmaker, job: dict, section: dict, providers: list
     reviews = []
     for before, after in pairs:
         review = await review_section(sessionmaker, uuid.UUID(job["user_id"]), section["heading"], before, after,
-                                      providers, title=job["title"], context=context, style=job.get("style", "normal"),
+                                      providers, writers=section_writers(section, job), title=job["title"],
+                                      context=context, style=job.get("style", "normal"),
                                       mode=job["mode"], profile=job.get("analysis", {}).get("profile", "professional"))
         if review["status"] != "ok":
             return review
@@ -160,6 +200,23 @@ async def review_aligned(sessionmaker, job: dict, section: dict, providers: list
             "reviewers": [model for r in reviews for model in r["reviewers"]], "windows": len(reviews)}
 
 
+def structures(section: dict) -> list[dict]:
+    return [{"chunk": i, **c["structure"]} for i, c in enumerate(section.get("chunks", []), 1)
+            if c.get("structure", {}).get("changed")]
+
+
+def ensure_assessment(section: dict) -> None:
+    if section["verbatim"] or section.get("assessment"):
+        return
+    status = (section.get("quality") or {}).get("status", "unavailable")
+    section["assessment"] = {
+        "status": "retained" if status == "retained" else "unavailable",
+        "overall_status": "failed" if section.get("preservation_issues") else "unavailable",
+        "dimensions": {}, "independent_review": False, "structures": structures(section),
+        "evidence_issues": section.get("preservation_issues", []), "recommendations": [],
+    }
+
+
 def assess(section: dict, writers: list[str]) -> dict:
     draft = section["rewritten"]
     review = section["quality"]
@@ -168,7 +225,9 @@ def assess(section: dict, writers: list[str]) -> dict:
     if issues and review.get("status") == "ok":
         review["passed"] = False
     models = [r for r in review.get("reviewers", []) if "error" not in r]
-    independent = bool(models and writers) and all(f"{r['provider']}:{r['model']}" not in writers for r in models)
+    independent = independent_review(review, writers)
+    if review.get("status") == "ok" and not independent:
+        review["passed"] = False
     dimensions = {}
     for key, metric in (("semantic_preservation", "meaning_preserved"), ("factual_consistency", "factual_consistency"),
                         ("citation_integrity", "citation_integrity"), ("grammar", "grammar"),
@@ -190,7 +249,20 @@ def assess(section: dict, writers: list[str]) -> dict:
         if findings or (score is not None and score < settings.multi_model_validation_min_score):
             status = "needs_review"
         dimensions[key] = {"status": status, "issues": findings, "score": score}
-    return {"dimensions": dimensions, "independent_review": independent, "evidence_issues": issues,
+    status = "retained" if review.get("status") == "retained" else "assessed" if independent else "unavailable"
+    if issues:
+        overall = "failed"
+    elif not independent:
+        overall = "unavailable"
+    elif not review.get("passed") or any(d["status"] == "needs_review" for d in dimensions.values()):
+        overall = "review_required"
+    elif any(d["status"] == "unavailable" for d in dimensions.values()):
+        overall = "unavailable"
+    else:
+        overall = "passed"
+    return {"status": status, "structures": structures(section), "overall_status": overall,
+            "integrity": editorial.integrity_checks(issues) if status != "retained" else {},
+            "dimensions": dimensions, "independent_review": independent, "evidence_issues": issues,
             "recommendations": list(dict.fromkeys([i.suggestion for i in report.issues if i.suggestion]
                                                   + [s for r in models for s in r.get("suggestions", [])]))[:6]}
 

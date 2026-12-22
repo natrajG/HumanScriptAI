@@ -15,6 +15,33 @@ class Groq(Paid):
     name = "groq"
 
 
+async def test_rate_limit_retries_same_writer_before_fallback(monkeypatch):
+    import asyncio
+
+    writer, reviewer = Paid(), Groq()
+    router = ModelRouter({"openai": writer, "groq": reviewer})
+    original = writer.complete
+    attempts = []
+
+    async def limited(request, model):
+        attempts.append(model)
+        if len(attempts) == 1:
+            raise LLMError("HTTP 429", retryable=True)
+        return await original(request, model)
+
+    delays = []
+
+    async def wait(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr(settings, "llm_max_retries", 1)
+    monkeypatch.setattr(writer, "complete", limited)
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    response = await router.complete(req(task="paper_rewrite"), allow_paid=True)
+    assert response.provider == "openai" and not reviewer.calls
+    assert delays == [1] and attempts == [response.model, response.model]
+
+
 async def test_rewrites_only_use_openai_then_groq(monkeypatch):
     monkeypatch.setattr(settings, "llm_routing_policy", "local_first")
     local, openai, groq = FakeProvider(), Paid(), Groq()

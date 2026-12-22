@@ -244,13 +244,25 @@ export function RefinerTab() {
               ))}
             </div>
           )}
+          {result.out.assessment && <details className="text-sm">
+            <summary>Local evidence checks · No independent review</summary>
+            {Object.entries(result.out.assessment.integrity ?? {}).map(([name, check]) => (
+              <p key={name}>{name.replaceAll("_", " ")}: {check.status}
+                {check.issues.length > 0 && `: ${check.issues.join("; ")}`}</p>
+            ))}
+          </details>}
+          {result.out.assessment?.structure.changed && <details className="text-sm">
+            <summary>Structural proposal before language editing</summary>
+            {result.out.assessment.structure.reasons.map(reason => <p key={reason}>{reason}</p>)}
+            <p className="whitespace-pre-wrap">{result.out.assessment.structure.proposal}</p>
+          </details>}
           <DiffView diff={result.out.diff} className="max-h-80 overflow-y-auto" />
           <div>
             <h4 className="mb-2 text-xs font-medium text-muted-foreground">After (change vs before)</h4>
             <ScoreGrid scores={result.out.after.scores} previous={result.out.before.scores} order={COMPARE} />
           </div>
           <div className="flex gap-2">
-            <Button size="sm" variant="success" onClick={accept} loading={accepting} disabled={!canEdit}>
+            <Button size="sm" variant="success" onClick={accept} loading={accepting} disabled={!canEdit || result.out.retained}>
               <Check className="mr-1 h-3.5 w-3.5" /> Accept
             </Button>
             <Button size="sm" variant="outline" onClick={reject} disabled={accepting}>

@@ -45,6 +45,10 @@ export interface RewriteSection {
   quality?: SectionQuality;
   preservation_issues?: string[];
   assessment?: {
+    overall_status?: "passed" | "failed" | "review_required" | "unavailable";
+    integrity?: Record<string, { status: "passed" | "failed"; issues: string[] }>;
+    status?: "assessed" | "retained" | "unavailable";
+    structures?: { chunk: number; reasons: string[]; proposal: string }[];
     dimensions: Record<string, { status: "passed" | "needs_review" | "unavailable"; issues: string[]; score: number | null }>;
     independent_review: boolean;
     evidence_issues: string[];
@@ -57,7 +61,8 @@ export const profiles = {
   auto: "Automatic", research: "Academic research paper", ieee: "IEEE conference paper",
   journal: "Journal article", scientific: "Scientific research", engineering: "Engineering and technical documentation",
   cs: "Computer science research", literature: "Literature review", thesis: "Thesis and dissertation",
-  professional: "General professional writing", business: "Business and technical reports",
+  professional: "General professional writing", business: "Business reports",
+  proposal: "Research proposal", conference: "Conference paper", technical: "Technical report",
 };
 export type Profile = keyof typeof profiles;
 export type Language = "auto" | "en" | "en-US" | "en-GB";
@@ -69,6 +74,9 @@ export const stages = {
 };
 
 export interface RewriteJob {
+  unpriced_models?: string[];
+  fallback_writers?: string[];
+  coverage?: { assessed: number; retained: number; unavailable: number };
   id: string;
   filename: string;
   mode: Intensity;

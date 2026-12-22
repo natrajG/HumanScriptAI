@@ -17,6 +17,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.services import editorial
@@ -390,13 +393,19 @@ async def load_job(job_id: str) -> dict | None:
     if not raw:
         return None
     job = json.loads(raw)
-    # Older jobs graded retained prose against itself. Do not surface those scores.
-    if any(s.get("kept_original") and (s.get("quality") or {}).get("status") == "ok" for s in job["sections"]):
-        from app.services.quality.rewrite_validation import summarize
+    # Cached jobs may predate independent review or have graded retained text against itself.
+    from app.services.quality.rewrite_validation import independent_review, section_writers, summarize
 
-        for sec in job["sections"]:
-            if sec.get("kept_original"):
-                sec["quality"] = {"status": "retained"}
+    invalidated = False
+    for sec in job["sections"]:
+        quality = sec.get("quality") or {}
+        if quality.get("status") == "ok" and (
+            sec.get("kept_original") or not independent_review(quality, section_writers(sec, job))
+        ):
+            sec["quality"] = {"status": "retained" if sec.get("kept_original") else "unavailable"}
+            sec.pop("assessment", None)
+            invalidated = True
+    if invalidated:
         job["quality"] = summarize(job["sections"])
     return job
 
@@ -425,7 +434,22 @@ def new_job(user_id: uuid.UUID, filename: str, paper: ParsedPaper, mode: str, st
 
 
 def public_job(job: dict) -> dict:
+    from app.services.llm.router import PRICING
+    from app.services.quality.rewrite_validation import ensure_assessment
+
     out = {k: v for k, v in job.items() if k not in ("user_id", "layout")}
+    models = set(job.get("models", []))
+    models.update((job.get("quality") or {}).get("models", []))
+    out["unpriced_models"] = sorted(m for m in models if m.partition(":")[2] not in PRICING)
+    out["fallback_writers"] = sorted(m for m in job.get("models", []) if m.partition(":")[0] != settings.llm_provider)
+    if job["status"] in ("done", "error"):
+        counts = Counter()
+        for section in job["sections"]:
+            if not section["verbatim"]:
+                ensure_assessment(section)
+                assessment = section["assessment"]
+                counts[assessment.get("status", "unavailable")] += 1
+        out["coverage"] = {key: counts[key] for key in ("assessed", "retained", "unavailable")}
     out["word_count"] = sum(len(s["original"].split()) for s in job["sections"])
     return out
 
@@ -804,13 +828,13 @@ def _edit_answer(req: LLMRequest, source: str, draft: str, issue: str, context: 
 async def rewrite_chunk(complete_fn, text: str, mode: str, prior_context: str | None = None, *,
                         title: str = "", heading: str = "", context: str = "",
                         style: WritingStyle = "normal", brief: str = "",
-                        evidence: editorial.Evidence | None = None) -> tuple[str, str | None, str]:
-    evidence = evidence or editorial.capture(text)
+                        passage: editorial.Passage | None = None) -> tuple[str, str | None, str]:
+    passage = passage or editorial.prepare(text, mode, table=heading.startswith("Table "))
     note = None
     feedback = None
     readable_fallback = None
     for _ in range(2):
-        req = build_request(text, mode, note, prior_context, feedback, title=title, heading=heading,
+        req = build_request(passage.proposal, mode, note, prior_context, feedback, title=title, heading=heading,
                             context=context, style=style)
         if readable_fallback and feedback and style == "normal" and _is_answer(heading, text):
             _edit_answer(req, text, readable_fallback[0], feedback, context)
@@ -825,7 +849,7 @@ async def rewrite_chunk(complete_fn, text: str, mode: str, prior_context: str | 
         revised = _clean_output(resp.text, text)
         model = f"{resp.provider}:{resp.model}"
         issues = _preservation_issues(text, revised, academic=style == "academic")
-        issues.extend(editorial.evidence_issues(text, revised, evidence))
+        issues.extend(passage.issues(revised))
         note = ", ".join(dict.fromkeys(issues))
         feedback = _rewrite_feedback(text, revised) if mode == "full" else None
         if not note and not feedback:
@@ -918,7 +942,8 @@ def _check_answer_style(job: dict, sec: dict, text: str, quality: dict) -> None:
 async def validate_section(sessionmaker, job: dict, sec: dict, paid_ok: bool) -> None:
     from app.services.quality import rewrite_validation as rv
 
-    providers = rv.reviewer_providers(paid_ok)
+    writers = rv.section_writers(sec, job)
+    providers = rv.reviewer_providers(paid_ok, writers)
     if sec.get("kept_original"):
         sec["quality"] = {"status": "retained"}
     elif not providers:
@@ -927,7 +952,7 @@ async def validate_section(sessionmaker, job: dict, sec: dict, paid_ok: bool) ->
         sec["quality"] = await rv.review_aligned(sessionmaker, job, sec, providers,
                                                  document_context(job, sec, draft=True))
         _check_answer_style(job, sec, sec["rewritten"] or sec["original"], sec["quality"])
-    sec["assessment"] = rv.assess(sec, job["models"])
+    sec["assessment"] = rv.assess(sec, writers)
     job["quality"] = rv.summarize(job["sections"])
 
 
@@ -955,23 +980,26 @@ async def _revise_failed_section(sessionmaker, job: dict, sec: dict, paid_ok: bo
     if not improved:
         return
     text, model = improved
-    providers = rv.reviewer_providers(paid_ok)
+    providers = rv.reviewer_providers(paid_ok, [model])
     new = await rv.review_section(sessionmaker, uuid.UUID(job["user_id"]), sec["heading"], sec["original"],
-                                  text, providers, title=job["title"], context=context, style=style, mode=job["mode"],
+                                  text, providers, writers=[model], title=job["title"], context=context,
+                                  style=style, mode=job["mode"],
                                   profile=job.get("analysis", {}).get("profile", "professional"))
     _check_answer_style(job, sec, text, new)
     if (not new.get("passed") or new["score"] < old["score"]
             or any(new["scores"][key] < old["scores"][key] for key in rv.REQUIRED_SCORES)):
         return
-    sec.update(rewritten=text, quality=new, auto_revised=True)
+    sec.update(rewritten=text, quality=new, auto_revised=True, writer=model)
     if model not in job["models"]:
         job["models"].append(model)
-    sec["assessment"] = rv.assess(sec, job["models"])
+    sec["assessment"] = rv.assess(sec, [model])
     job["quality"] = rv.summarize(job["sections"])
 
 
 async def validate_job(sessionmaker, job: dict, paid_ok: bool) -> None:
     """Review each rewritten section, skipping completed reviews on resume."""
+    from app.services.quality import rewrite_validation as rv
+
     targets = [s for s in job["sections"] if not s["verbatim"] and not s.get("quality")]
     if not targets:
         return
@@ -984,6 +1012,8 @@ async def validate_job(sessionmaker, job: dict, paid_ok: bool) -> None:
         except Exception as e:  # noqa: BLE001
             log.warning("rewrite_section_validation_failed", job_id=job["id"], error=type(e).__name__)
             sec["quality"] = {"status": "unavailable"}
+            sec.pop("assessment", None)
+            rv.ensure_assessment(sec)
         else:
             try:
                 await _revise_failed_section(sessionmaker, job, sec, paid_ok)
@@ -1016,7 +1046,7 @@ async def _process_job(sessionmaker, job_id: str) -> None:
     job = await load_job(job_id)
     if job is None or job["status"] == "done":
         return
-    job.update(status="running", stage="analysis")
+    job.update(status="running", stage="analysis", error=None)
     await save_job(job)
     user_id = uuid.UUID(job["user_id"])
     try:
@@ -1044,12 +1074,17 @@ async def _process_job(sessionmaker, job_id: str) -> None:
                         job["analysis"].update(editorial.select_profile(choice[0], sample), inferred=True)
             job["stage"] = "evidence"
             await save_job(job)
-            pending = [c for s in job["sections"] if not s["verbatim"] and s["status"] != "done"
+            pending = [(s, c) for s in job["sections"] if not s["verbatim"] and s["status"] != "done"
                        for c in s["chunks"] if c["status"] != "done"]
-            ledger = [editorial.capture(c["original"]) for c in pending]
+            ledger = [editorial.capture(c["original"]) for _, c in pending]
             job["stage"] = "structure"
             await save_job(job)
-            for chunk in pending:
+            passages = []
+            for (section, chunk), evidence in zip(pending, ledger, strict=True):
+                passage = editorial.prepare(chunk["original"], job["mode"], evidence=evidence,
+                                            table=section["heading"].startswith("Table "))
+                passages.append(passage)
+                chunk["structure"] = passage.structure()
                 if "plan" not in chunk:
                     plan = editorial.structural_plan(chunk["original"], job["mode"])
                     if plan and settings.llm_structure_model:
@@ -1057,7 +1092,7 @@ async def _process_job(sessionmaker, job_id: str) -> None:
                     chunk["plan"] = plan
             job["stage"] = "language"
             await save_job(job)
-            evidence = iter(ledger)
+            prepared = iter(passages)
             for sec in job["sections"]:
                 if sec["verbatim"] or sec["status"] == "done":
                     continue
@@ -1075,9 +1110,9 @@ async def _process_job(sessionmaker, job_id: str) -> None:
                             complete_fn, ch["original"], job["mode"], prior_context,
                             title=job["title"], heading=sec["heading"], context=context,
                             style=job.get("style", "normal"),
-                            brief=editorial.brief(job, ch["original"], ch["plan"]), evidence=next(evidence),
+                            brief=editorial.brief(job, ch["original"], ch["plan"]), passage=next(prepared),
                         )
-                        ch.update(rewritten=text, note=note, status="done")
+                        ch.update(rewritten=text, note=note, status="done", writer=model)
                         if model not in job["models"]:
                             job["models"].append(model)
                     except LLMError as e:
@@ -1098,6 +1133,9 @@ async def _process_job(sessionmaker, job_id: str) -> None:
         await save_job(job)
         editorial.finalize(job)
         job.update(status="done", stage="done")
+    except (RedisConnectionError, RedisTimeoutError):
+        # Let Celery resume from the last durable checkpoint instead of overwriting it as failed.
+        raise
     except Exception as e:  # noqa: BLE001
         log.error("paper_rewrite_failed", job_id=job_id, error=type(e).__name__)
         job["status"] = "error"

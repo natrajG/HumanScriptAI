@@ -300,6 +300,12 @@ export interface DiffOp { op: "equal" | "insert" | "delete"; text: string }
 export interface ScoreSnapshot { scores: Record<string, number | null>; metrics: Record<string, number | null> }
 
 export interface RefineOut {
+  retained?: boolean;
+  assessment?: {
+    status: "retained" | "local_only";
+    structure: { changed: boolean; proposal: string | null; reasons: string[] };
+    integrity?: Record<string, { status: "passed" | "failed"; issues: string[] }>;
+  };
   revised: string;
   diff: DiffOp[];
   ai_log_id: UUID;

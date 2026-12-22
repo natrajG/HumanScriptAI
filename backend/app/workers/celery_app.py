@@ -5,6 +5,8 @@ import uuid
 
 from celery import Celery
 from celery.signals import worker_process_init
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.core.config import settings
 from app.core.db import worker_sessionmaker
@@ -89,7 +91,8 @@ def export_task(self, export_id: str):
     _run(go)
 
 
-@celery_app.task(name="hsai.paper_rewrite", bind=True, soft_time_limit=7000, time_limit=7200)
+@celery_app.task(name="hsai.paper_rewrite", bind=True, soft_time_limit=7000, time_limit=7200,
+                 autoretry_for=(RedisConnectionError, RedisTimeoutError), retry_backoff=5, max_retries=5)
 def paper_rewrite_task(self, job_id: str):
     from app.services.paper_rewrite import run_rewrite
 

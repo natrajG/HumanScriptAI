@@ -50,7 +50,11 @@ PRICING = _parse_pricing(settings.model_pricing)
 def estimate_cost(provider: LLMProvider, model: str, prompt_tokens: int, completion_tokens: int) -> float:
     if provider.is_local:
         return 0.0
-    inp, outp = PRICING.get(model, (0.0, 0.0))
+    if model not in PRICING:
+        log.warning("provider_pricing_unavailable", provider=provider.name, model=model)
+        # Existing billing columns are non-null. Never infer a charge without a price.
+        return 0.0
+    inp, outp = PRICING[model]
     return round((prompt_tokens * inp + completion_tokens * outp) / 1_000_000, 6)
 
 

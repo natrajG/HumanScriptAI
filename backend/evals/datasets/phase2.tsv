@@ -1,0 +1,101 @@
+split	profile	text
+dev	research	It is important to note that the archive covers only coastal towns. We excluded inland records because their dates could not be verified.
+dev	research	We asked whether the order of the questions affected completion. Participants saw the same questions; the two forms differed only in the order of presentation and the colour of the cover.
+dev	research	The purpose of the census was to locate empty buildings. An unlit window alone was not sufficient evidence of vacancy.
+dev	research	The maps do not distinguish footpaths from service roads. We therefore treated both as possible routes, rather than assuming every route was accessible.
+dev	research	We compared the index against manual labels [3]. Agreement on the training set does not establish performance on unseen documents.
+dev	research	Our analysis takes the district as the unit of observation. Individual households may have moved between districts during the study period.
+dev	research	In order to separate weather from seasonal demand, we matched each rainy day with a dry day in the same month.
+dev	research	Interviews were conducted in two languages. The translations were checked by a second reader before the transcripts were coded.
+dev	research	We defined a visit as a sequence of requests separated by less than 20 minutes. The definition excludes background synchronization.
+dev	research	The estimated trend depends on the baseline year. We present both estimates because neither baseline is clearly preferable.
+dev	research	The survey measured reported access to maps, not actual use. Respondents could name more than one source.
+dev	research	Our objective was to determine whether a simpler rubric would reduce disagreement. We did not ask the readers which rubric they preferred.
+held	research	The study distinguishes route choice from travel time. A shorter trip may reflect a change in departure time rather than a different route.
+held	research	The original ledger contains several undated entries. We kept these entries in the inventory but excluded them from the chronology.
+held	research	It is important to note that the model does not estimate demand directly. Its output is a ranking of stations by expected congestion.
+held	research	We sampled street corners rather than individual shops. A shop with two entrances could therefore appear in more than one photograph.
+held	research	The analysis uses the median rent because a few large properties dominate the mean. The same decision was made before examining the second district.
+held	research	To test whether punctuation influenced recall, we varied the placement of commas; the words and their order were identical in both versions of the passage.
+held	research	The proxy may miss brief interruptions in supply [8]. A gap in the records is not necessarily evidence that the service stopped.
+held	research	Each reader marked uncertain dates independently. We retained both dates when the manuscript did not resolve the disagreement.
+dev	engineering	Disconnect the cable before replacing the cover. Do not reconnect power until the latch is fully engaged.
+dev	engineering	The controller samples the input every 5 ms and writes one summary per second. The summary does not contain individual readings.
+dev	engineering	Use the expression $r = a/b$ only when the denominator is nonzero. Otherwise, display the original counts.
+dev	engineering	It is important to note that the backup image contains settings but no user files. Restore those files from the separate archive.
+dev	engineering	The sensor must remain below 40 °C. If the display shows a higher reading, stop the test and allow the housing to cool.
+dev	engineering	The parser accepts UTF-8 input. An empty field is different from a missing column and must not be removed.
+dev	engineering	In order to reproduce the plot, set the horizontal axis to a logarithmic scale and use the raw values for the vertical axis.
+dev	engineering	After a restart the display shows the last stored value. A new reading appears only after the calibration cycle finishes.
+dev	engineering	The assembly drawing follows ISO 9001 terminology. The drawing does not document certification.
+dev	engineering	The first pin marks the start of the row; the remaining pins follow the order shown on the drawing rather than the order of assembly.
+dev	engineering	Model A uses a passive heat sink. Model B uses a fan. Do not install the two housings interchangeably.
+dev	engineering	The routine performs a single pass over the records and requires O(n) space. Sorting is performed separately.
+held	engineering	The alignment tool displays a warning when the offset exceeds 0.4 mm. The warning does not stop the measurement.
+held	engineering	The default sampling interval is 30 s. Changing the chart scale does not change the sampling interval.
+held	engineering	Store the calibration coefficient in `gain_ref` and keep the raw reading in `signal_raw`. The report must include both fields.
+held	engineering	It is important to note that the two sockets have the same shape. Check the label before selecting a cable.
+held	engineering	The queue holds 32 messages. If the queue is full, the controller waits rather than discarding the oldest message.
+held	engineering	Use the coarse adjustment first; the fine adjustment should be used only after the reference mark is visible in the centre of the window.
+held	engineering	The export procedure preserves the order of the columns but normalizes the line endings. Keep an untouched copy of the source file.
+held	engineering	Consult https://example.org/manual before changing the units. The conversion applies to the displayed values only.
+dev	literature	Lee (2019) measured waiting time at the door. Rao (2021) started the clock at registration. Their reported intervals are not directly comparable.
+dev	literature	Early work focused on construction costs [1]. Later studies included maintenance [2]. Neither approach accounted for time spent by volunteers.
+dev	literature	The review identified a difference between stated and observed preferences. Only the latter were recorded during actual journeys [7].
+dev	literature	One account places the debate in the autumn [3]. A later account gives no date [4]. The discrepancy remains unresolved.
+dev	literature	It is important to note that both reviews drew on the same archive [5]. Their agreement is not independent confirmation.
+dev	literature	Chen (2018) compared urban routes, whereas Malik (2020) examined rural ones. The difference in terrain may explain their conflicting estimates.
+dev	literature	Several authors describe the measure as inexpensive [2, 3]. The cost of training staff was omitted from both estimates.
+dev	literature	The first study used photographs [6]; the second relied on interviews with the residents who had lived in the area before the bridge opened [7].
+dev	literature	Evidence for the proposed sequence comes from diaries [9] rather than sales records. The diaries do not establish how common the practice was.
+dev	literature	The literature treats vacancies as a measure of turnover. This interpretation may be misleading where new buildings enter the market [11].
+dev	literature	Patel (2017) reported a median of 4 days. Lin (2022) reported a mean of 6 days. These summaries describe different quantities.
+dev	literature	A recurring limitation of the studies is the absence of follow-up [12]. None measured whether the initial change persisted.
+held	literature	The early surveys counted occupied seats [1]. Later surveys counted tickets sold [2]. A direct comparison would assume that every ticket holder attended.
+held	literature	Silva (2020) attributed the decline to maintenance delays. Ito (2023) proposed a change in scheduling instead. Neither study isolated the two mechanisms.
+held	literature	The reviews agree on the direction of the trend [4, 5] but disagree about its timing. The shorter record begins after the first closure.
+held	literature	It is important to note that the two articles use different definitions of a return visit [8]. Only one requires an overnight stay.
+held	literature	Previous work examined written instructions [10]; the present review also includes diagrams because the assembly sequence is often shown without any accompanying text.
+held	literature	One study reported a 9% rise in attendance [6]. A second reported a 3% decline [7]. The populations differed in age.
+held	literature	The comparison by Diaz (2021) concerned accuracy rather than speed. Its findings cannot establish which method is faster.
+held	literature	Accounts of the project emphasize the new entrance [13]. Less attention has been paid to changes in opening hours [14].
+dev	scientific	Group A gained 5 mg [1]. Group B gained 3 mg [2]. Both samples were weighed on the same scale.
+dev	scientific	The mean temperature fell by 2 °C after cooling. The reference reading remained stable throughout the test.
+dev	scientific	At 20 °C the sensor recorded 8 mV. At 30 °C the sensor recorded 11 mV. We did not test higher temperatures.
+dev	scientific	The mean difference was 0.8 mm (p = 0.12). This observation does not establish that the treatments were equivalent.
+dev	scientific	The first tray received 50 mL of water. The second tray received 25 mL. Neither tray was exposed to direct sunlight.
+dev	scientific	The coating may reduce glare under low light. We did not examine direct sunlight or moving targets.
+dev	scientific	The control group lost 4 g during exposure. The treatment group lost 1 g. Both groups were weighed immediately afterwards.
+dev	scientific	It is important to note that the initial reading was below the detection limit. We report it as a bound rather than as zero.
+dev	scientific	The error increased from 2% to 5% when the sample was rotated. The instrument settings were unchanged.
+dev	scientific	Surface roughness was associated with higher friction [3]. The experiment did not establish a causal relationship.
+dev	scientific	We measured the width of each strip twice; the difference between the two readings was smaller than the spacing between adjacent marks on the scale.
+dev	scientific	Sample A remained stable under high pressure. Sample B failed under high pressure. Neither result was replicated.
+held	scientific	Cohort A gained 6 points [4], whereas Cohort B gained 2 points [5]. The comparison was not adjusted for age.
+held	scientific	The detector recorded 12 pulses before heating and 8 pulses after heating. Both observations lasted 30 seconds.
+held	scientific	Under dry conditions the film showed no visible cracks. Small cracks appeared under wet conditions after 3 days.
+held	scientific	The higher reading may reflect a change in alignment. The apparatus was moved between measurements, so the cause remains uncertain.
+held	scientific	The median distance was 14 cm in the first trial and 16 cm in the second. We did not estimate a population mean.
+held	scientific	It is important to note that the control arm received no additional light. The lamps were switched on only in the treatment arm.
+held	scientific	The fitted slope was negative (p = 0.04). The interval excludes zero but does not establish a practically important change.
+held	scientific	We repeated the measurement with a fresh filter; the pressure reading returned to its initial value within the first minute of the second run.
+dev	professional	Please send the signed form by Friday. If you need more time, contact the coordinator before the deadline.
+dev	professional	We will limit access to authorized staff. We will delete the copies after 30 days unless a longer retention period is required.
+dev	professional	It is important to note that the new timetable applies only to weekend services. Weekday departures have not changed.
+dev	professional	The committee approved the budget but did not approve the proposed opening date. A separate vote is required.
+dev	professional	In order to avoid delays, include the reference number in the subject line. You do not need to attach the original invoice.
+dev	professional	We can arrange an interpreter on request. Please tell us which language you prefer when you book the appointment.
+dev	professional	The office will close at 16:00 on Thursday. The online form will remain available until midnight.
+dev	professional	The estimates include travel and accommodation; the cost of meals is shown separately because it depends on the number of days spent on site.
+dev	professional	The team will publish a summary after the meeting. Individual comments will not be attributed to participants without permission.
+dev	professional	Keep the original receipt for your records. A scanned copy is sufficient for the initial review.
+dev	professional	The revised policy applies to orders placed after 1 June. Existing orders remain subject to the previous terms.
+dev	professional	We cannot confirm the venue until the deposit is received. Please do not make travel arrangements yet.
+held	professional	The library will extend its evening hours during the examination period. The reading room will still close at the usual time.
+held	professional	We will send a confirmation when the review is complete. You do not need to submit the application again.
+held	professional	It is important to note that registration is free, but places are limited. Please cancel your booking if you cannot attend.
+held	professional	The draft agenda lists the proposed speakers; the final order will be confirmed after all speakers have indicated when they are available to attend.
+held	professional	Your response is voluntary. We will store the contact details separately from the responses and remove them after the follow-up period.
+held	professional	The monthly total excludes refunds issued after the reporting date. Those refunds will appear in the next statement.
+held	professional	Please check the spelling of your name on the certificate. If a correction is needed, reply to this message within 7 days.
+held	professional	The committee rejected the initial request because the cost estimate was incomplete. A revised estimate may be submitted next month.

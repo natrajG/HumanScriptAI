@@ -105,3 +105,43 @@ async def test_quality_analyze_is_deterministic(client, auth):
     a = (await client.post(f"{API}/quality/analyze", headers=auth, json=body)).json()
     b = (await client.post(f"{API}/quality/analyze", headers=auth, json=body)).json()
     assert a == b and a["criteria"]
+
+
+async def test_refiner_rejects_false_assignment_without_changing_project(client, auth, project, monkeypatch):
+    from tests import conftest
+
+    url = f"{API}/projects/{project['id']}/sections"
+    before = (await client.get(url, headers=auth)).json()
+    source = "Group A gained 5 mg [1]. Group B gained 3 mg [2]."
+    monkeypatch.setattr(conftest, "fake_text", lambda _: "Group B gained 5 mg [1]. Group A gained 3 mg [2].")
+    result = await client.post(f"{API}/ai/refine", headers=auth, json={"text": source, "project_id": project["id"]})
+    out = result.json()
+    assert out["retained"] and out["revised"] == source and out["warnings"]
+    assert out["assessment"]["evidence_issues"] and out["ai_log_id"]
+    assert all(op["op"] == "equal" for op in out["diff"])
+    decision = await client.post(f"{API}/ai-logs/{out['ai_log_id']}/decision", headers=auth,
+                                 json={"decision": "rejected"})
+    assert decision.status_code == 200
+    assert (await client.get(url, headers=auth)).json() == before
+
+
+async def test_project_proposal_precedes_language_edit(client, auth, project, fake_llm):
+    section = await setup_section(client, auth, project)
+    source = "It is important to note that the lecture was very short."
+    result = await client.post(f"{API}/ai/refine", headers=auth,
+                               json={"text": source, "project_id": project["id"], "goals": ["flow"]})
+    out = result.json()
+    assert out["assessment"]["structure"]["proposal"] == "The lecture was very short."
+    assert "The lecture was very short." in fake_llm.calls[-1].messages[-1].content
+    assert out["revised"] == "The lecture was short." and not out["retained"]
+    assert out["diff"] and out["before"] and out["after"]
+    url = f"{API}/sections/{section['id']}"
+    current = (await client.get(url, headers=auth)).json()
+    assert not current["content_text"]
+    accepted = await client.patch(url, headers=auth, json={
+        "content_html": f"<p>{out['revised']}</p>", "base_version": current["version"],
+        "change_source": "ai_edit", "ai_log_id": out["ai_log_id"],
+    })
+    assert accepted.status_code == 200
+    saved = (await client.get(url, headers=auth)).json()
+    assert saved["content_text"] == out["revised"] and saved["version"] > current["version"]

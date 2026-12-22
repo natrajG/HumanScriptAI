@@ -114,13 +114,14 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
         raise HTTPException(409, "Wait until the rewrite has finished")
     sm = request.app.state.sessionmaker
     sec = job["sections"][index]
+    improved = None
     if sec.get("kept_original") and (len(sec["original"].split()) > 1500 or len(sec["original"]) > 9000):
         raise HTTPException(422, "This section is too long to retry as one passage. Split it into shorter sections.")
     ctx = AIContext(user_id=uuid.UUID(job["user_id"]), project_id=None, agent="academic_quality_reviewer",
                     task="rewrite_validation", allow_paid=True)
     async with sm() as db:
         paid_ok = await _paid_allowed(db, ctx)
-        if paid_ok and (sec.get("kept_original") or pr.collect_review_feedback(sec)):
+        if paid_ok and not sec.get("edited") and (sec.get("kept_original") or pr.collect_review_feedback(sec)):
             # A previous review already left concrete feedback on this exact text: address it before re-scoring,
             # so "Re-check" actually improves the section instead of just re-grading the same words.
             from app.services.ai import complete
@@ -138,11 +139,15 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
             if improved:
                 text, model = improved
                 sec["rewritten"] = text
+                sec["writer"] = model
                 sec.pop("kept_original", None)
+                sec.pop("preservation_issues", None)
                 sec["auto_revised"] = True
                 if model not in job["models"]:
                     job["models"].append(model)
     await pr.validate_section(sm, job, sec, paid_ok)
+    if improved and not sec["quality"].get("passed"):
+        raise HTTPException(422, "The proposed revision did not pass independent review. Previous text retained.")
     await pr.save_job(job)
     return pr.public_job(job)
 
@@ -155,5 +160,9 @@ async def download(job_id: str, format: Literal["docx", "pdf", "txt"] = "docx",
         await pr.load_layout(job)
     except ValueError as e:
         raise HTTPException(410, str(e)) from None
-    data, filename, ctype = await run_in_threadpool(pr.export_job, job, format, version)
+    try:
+        data, filename, ctype = await run_in_threadpool(pr.export_job, job, format, version)
+    except (OSError, ValueError) as exc:
+        pr.log.warning("rewrite_export_failed", job_id=job_id, format=format, error=type(exc).__name__)
+        raise HTTPException(503, "Export failed. Your document is unchanged. Retry or select another format.") from None
     return Response(data, media_type=ctype, headers={"Content-Disposition": f'attachment; filename="{filename}"'})

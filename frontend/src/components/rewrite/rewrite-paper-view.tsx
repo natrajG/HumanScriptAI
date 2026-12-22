@@ -313,14 +313,18 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
   const issues = ok.flatMap((r) => (r.issues ?? []).map((t) => ({ who: r.model ?? r.provider, t })));
   if (q.style_issue) issues.unshift({ who: "Writing style", t: q.style_issue });
   const tips = ok.flatMap((r) => (r.suggestions ?? []).map((t) => ({ who: r.model ?? r.provider, t })));
+  const overall = section.assessment?.overall_status;
+  const passed = q.passed && overall === "passed";
+  const label = passed ? "Passed" : overall === "unavailable" || !overall ? "Assessment incomplete"
+    : overall === "failed" ? "Evidence check failed" : "Needs review";
   return (
-    <details className={cn("rounded-md border p-3 text-sm", q.passed ? "border-success/40 bg-success/5" : "border-warning/40 bg-warning/5")}
+    <details className={cn("rounded-md border p-3 text-sm", passed ? "border-success/40 bg-success/5" : "border-warning/40 bg-warning/5")}
       data-testid={`rewrite-quality-${section.index}`}>
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2">
-        <ShieldCheck className={cn("h-4 w-4", q.passed ? "text-success" : "text-warning")} />
+        <ShieldCheck className={cn("h-4 w-4", passed ? "text-success" : "text-warning")} />
         <span className="font-medium">Quality check: <span className={scoreColor(q.score ?? 0, threshold)}>{q.score}/100</span></span>
         <span className="text-xs text-muted-foreground">
-          {q.passed ? "Passed" : "Needs improvement"} · {q.pass_votes}/{ok.length} reviews approved ·{" "}
+          {label} · {q.pass_votes}/{ok.length} reviews approved ·{" "}
           {ok.map((r) => r.model ?? r.provider).join(", ")}
         </span>
         <span className="ml-auto text-xs text-primary">Details</span>
@@ -382,7 +386,9 @@ function QualitySummary({ job }: { job: RewriteJob }) {
   const s = job.quality;
   if (!s) return null;
   const retained = job.sections.filter(section => section.kept_original).length;
-  const passed = !retained && s.sections_passed === job.sections.filter(section => !section.verbatim).length;
+  const editable = job.sections.filter(section => !section.verbatim);
+  const complete = editable.filter(section => section.assessment?.overall_status === "passed").length;
+  const passed = !retained && complete === editable.length && complete > 0;
   return (
     <Card className={cn(passed ? "border-success/50" : "border-warning/50")} data-testid="rewrite-quality-summary">
       <CardContent className="flex items-center gap-4 py-4">
@@ -390,7 +396,7 @@ function QualitySummary({ job }: { job: RewriteJob }) {
         <div className="min-w-0 flex-1">
           <div className="font-medium">
             Editorial average: <span className={scoreColor(s.score, s.threshold)}>{s.score}/100</span>
-            <span className="ml-2 text-sm text-muted-foreground">{s.sections_passed}/{s.sections_checked} reviewed sections passed</span>
+            <span className="ml-2 text-sm text-muted-foreground">{complete}/{editable.length} editable sections passed all checks</span>
             {retained > 0 && <span className="ml-2 text-sm"> · {retained} with original text excluded</span>}
           </div>
           <div className="text-xs text-muted-foreground">
@@ -461,7 +467,7 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
               <Badge variant="success">Rewritten{section.edited ? " · edited" : section.auto_revised ? " · revised after review" : ""}</Badge>
             )}
             {section.quality?.status === "ok" && (
-              <Badge variant={section.quality.passed ? "success" : "outline"}>
+              <Badge variant={section.assessment?.overall_status === "passed" ? "success" : "outline"}>
                 <ShieldCheck className="mr-1 h-3 w-3" /> {section.quality.score}/100
               </Badge>
             )}
@@ -487,7 +493,17 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
         {section.preservation_issues?.length ? <p role="alert">Original retained: {section.preservation_issues.join(", ")}</p> : null}
         {section.assessment && <details className="rounded-md border p-3 text-sm">
           <summary className="cursor-pointer font-medium">Editorial assessment</summary>
-          {!section.assessment.independent_review && <p>Independent model review unavailable. Local checks only.</p>}
+          {section.assessment.overall_status && <p>Overall: {section.assessment.overall_status.replaceAll("_", " ")}</p>}
+          {!section.assessment.independent_review && <p>Independent model review unavailable.</p>}
+          {Object.entries(section.assessment.integrity ?? {}).map(([name, check]) => (
+            <p key={name}>Local {name.replaceAll("_", " ")}: {check.status}
+              {check.issues.length > 0 && `: ${check.issues.join("; ")}`}</p>
+          ))}
+          {section.assessment.structures?.map(item => <details key={item.chunk}>
+            <summary>Structural proposal before language editing · Part {item.chunk}</summary>
+            {item.reasons.map(reason => <p key={reason}>{reason}</p>)}
+            <p className="whitespace-pre-wrap break-words">{item.proposal}</p>
+          </details>)}
           <dl className="my-2 grid gap-2 sm:grid-cols-2">
             {Object.entries(section.assessment.dimensions).map(([name, result]) => (
               <div key={name}><dt className="capitalize">{name.replaceAll("_", " ")}</dt>
@@ -566,6 +582,8 @@ function JobView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
                 {job.analysis && <> · {profiles[job.analysis.profile]}{job.analysis.inferred ? " (inferred)" : ""}</>}
                 {job.style && <> · {STYLES.find(({ value }) => value === job.style)?.label}</>}
                 {job.models.length > 0 && <> · model {job.models.join(", ")}</>}
+                {!!job.fallback_writers?.length && <span className="block">Fallback writer used: {job.fallback_writers.join(", ")}</span>}
+                {!!job.unpriced_models?.length && <span className="block">Cost estimate incomplete. Pricing unavailable for {job.unpriced_models.join(", ")}.</span>}
               </CardDescription>
             </div>
             <Button variant="outline" size="sm" onClick={onReset}><RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Rewrite another paper</Button>
@@ -594,6 +612,9 @@ function JobView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
       </Card>
 
       <DownloadBar job={job} />
+      {job.coverage && <p className="text-sm">Editable sections: {job.coverage.assessed} independently assessed
+        {" · "}{job.coverage.retained} fully or partly retained
+        {" · "}{job.coverage.unavailable} without independent review</p>}
       <QualitySummary job={job} />
 
       {job.sections.map((s) => <SectionCompare key={s.index} job={job} section={s} />)}

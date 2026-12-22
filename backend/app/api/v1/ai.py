@@ -18,6 +18,7 @@ from app.core.deps import ai_rate_limit, audit, current_user, load_project, load
 from app.core.logging import get_logger
 from app.models import AIGenerationLog, ResearchProject, ResearchSection, User
 from app.schemas.api import AIDecisionIn, AILogOut, AIWriteIn, AnalyzeIn, RefineIn, ReviewOut
+from app.services import editorial
 from app.services.ai import AIContext, StreamSession, complete
 from app.services.documents import InvalidDocument, extract_pages, validate_upload
 from app.services.llm.base import LLMError, LLMRequest, Message
@@ -206,11 +207,16 @@ async def refine(body: RefineIn, user: User = Depends(ai_rate_limit), db: AsyncS
     """
     project = await load_project(db, body.project_id, user, "editor") if body.project_id else None
     voice = project.voice_profile if project else {}
+    mode = "standard" if set(body.goals) & {"flow", "concision", "sentence_variety"} else "light"
+    passage = editorial.prepare(body.text, mode)
+    profile = editorial.select_profile("auto", body.text)
+    brief = editorial.brief({"mode": mode, "analysis": profile}, body.text)
     user_msg = (f"{prompts.voice_instructions(voice)}\n\nGoals: " +
                 "; ".join(GOAL_TEXT[g] for g in body.goals) +
                 (f"\nAuthor instructions: {body.instructions}" if body.instructions else "") +
-                f"\n\nPASSAGE:\n\"\"\"\n{body.text}\n\"\"\"\n\nReturn only the revised passage.")
-    req = LLMRequest(messages=[Message("system", prompts.REFINER), Message("user", user_msg)], tier="standard",
+                f"\n\nPASSAGE:\n\"\"\"\n{passage.proposal}\n\"\"\"\n\nReturn only the revised passage.")
+    req = LLMRequest(messages=[Message("system", prompts.REFINER + "\n" + brief), Message("user", user_msg)],
+                     tier="standard",
                      temperature=0.35, max_tokens=min(4096, int(word_count(body.text) * 2.2) + 200),
                      task="academic_refine")
     ctx = AIContext(user_id=user.id, project_id=project.id if project else None, agent="academic_writer",
@@ -220,17 +226,23 @@ async def refine(body: RefineIn, user: User = Depends(ai_rate_limit), db: AsyncS
     except LLMError as e:
         raise HTTPException(503, str(e)) from None
     revised = re.sub(r'^(?:here(?:\'s| is)[^\n]*:\s*\n)|^"""|"""$', "", resp.text.strip(), flags=re.I).strip()
-    lost_numbers = sorted(set(re.findall(r"\d+(?:\.\d+)?", body.text)) - set(re.findall(r"\d+(?:\.\d+)?", revised)))
-    lost_cites = sorted(set(re.findall(r"\[@[^\]]+\]|\[\d+(?:[,\u2013-]\s*\d+)*\]", body.text)) -
-                        set(re.findall(r"\[@[^\]]+\]|\[\d+(?:[,\u2013-]\s*\d+)*\]", revised)))
+    issues = passage.issues(revised)
+    if not revised or len(revised.split()) < len(passage.proposal.split()) * 0.5:
+        issues.append("missing content")
+    if issues:
+        revised = body.text
     await db.commit()
     before, after = analyze_text(body.text, voice), analyze_text(revised, voice)
     return {
         "revised": revised, "diff": word_diff(body.text, revised), "ai_log_id": str(entry.id),
         "before": {"scores": before.scores, "metrics": before.metrics},
         "after": {"scores": after.scores, "metrics": after.metrics},
-        "warnings": ([f"Numbers missing after revision: {', '.join(lost_numbers)}"] if lost_numbers else []) +
-                    ([f"Citations missing after revision: {', '.join(lost_cites)}"] if lost_cites else []),
+        "warnings": ["Original retained: " + ", ".join(issues)] if issues else [],
+        "retained": bool(issues), "profile": profile["profile"],
+        "assessment": {"structure": passage.structure(), "evidence_issues": issues,
+                       "integrity": editorial.integrity_checks(issues),
+                       "overall_status": "failed" if issues else "unavailable",
+                       "independent_review": False, "status": "retained" if issues else "local_only"},
         "model": f"{resp.provider}:{resp.model}",
     }
 
