@@ -106,7 +106,8 @@ async def complete_json_with_provider(
 ) -> tuple[dict | list, AIGenerationLog]:
     allow_paid = await _paid_allowed(db, ctx)
     router = get_router()
-    provider = router.providers.get(provider_name)
+    editorial = ctx.task.startswith("rewrite_validation")
+    provider = router.editorial_provider(provider_name) if editorial else router.providers.get(provider_name)
     if provider is None or not provider.configured():
         raise LLMError(f"Provider {provider_name} is not configured", retryable=False)
     if not provider.is_local and not allow_paid:
@@ -120,7 +121,17 @@ async def complete_json_with_provider(
     )
     t0 = time.perf_counter()
     try:
-        resp = await provider.complete(req, model)
+        if editorial:
+            from app.core.config import settings
+            from app.services.llm.router import editorial_call
+
+            if provider_name not in router.rewrite_providers(tier, allow_paid, review=True):
+                raise LLMError("Reviewer is not eligible", retryable=False)
+            if provider_name != settings.llm_provider and settings.llm_validation_model:
+                model = settings.llm_validation_model
+            resp = await editorial_call(provider, req, model)
+        else:
+            resp = await provider.complete(req, model)
         if req.json_mode:
             resp.json()
     except LLMError as e:

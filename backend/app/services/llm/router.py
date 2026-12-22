@@ -9,13 +9,25 @@ from dataclasses import dataclass
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.services.llm.base import LLMError, LLMProvider, LLMRequest, LLMResponse, StreamResult, Tier
-from app.services.llm.providers import build_providers
+from app.services.llm.providers import OpenAICompatibleProvider, build_providers
 
 log = get_logger(__name__)
 
 _PAID_ORDER = ("openai", "groq", "anthropic", "gemini", "compat")
 REWRITE_PROVIDERS = ("openai", "groq")
 REVIEW_PROVIDERS = ("groq", "openai")
+
+
+async def editorial_call(provider: LLMProvider, req: LLMRequest, model: str) -> LLMResponse:
+    req.max_tokens = min(req.max_tokens, settings.llm_max_tokens)
+    try:
+        return await asyncio.wait_for(provider.complete(req, model), timeout=settings.llm_timeout)
+    except TimeoutError as exc:
+        raise LLMError("Editorial provider timeout") from exc
+    except LLMError as exc:
+        raise LLMError("Editorial provider request failed", retryable=exc.retryable) from None
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise LLMError("Invalid editorial provider response", retryable=False) from exc
 
 
 def _parse_pricing(spec: str) -> dict[str, tuple[float, float]]:
@@ -51,23 +63,46 @@ class Candidate:
 class ModelRouter:
     def __init__(self, providers: dict[str, LLMProvider] | None = None):
         self.providers = providers if providers is not None else build_providers()
+        self.editorial: dict[str, LLMProvider] | None = None
+        if providers is None and (settings.llm_base_url or settings.llm_api_key or settings.llm_model):
+            name = settings.llm_provider
+            base = self.providers.get(name)
+            url = settings.llm_base_url or (settings.groq_llm_base_url if name == "groq" else settings.openai_base_url)
+            key = settings.llm_api_key
+            if not key and not settings.llm_base_url:
+                key = settings.groq_llm_api_key if name == "groq" else settings.openai_api_key
+            models = getattr(base, "models", {})
+            model = settings.llm_model or (settings.groq_llm_model if name == "groq" else None)
+            if model:
+                models = dict.fromkeys(("light", "standard", "heavy"), model)
+            if not url or not key or not models:
+                raise ValueError("Incomplete editorial configuration: check base URL, API key and model")
+            self.editorial = {**self.providers, name: OpenAICompatibleProvider(name, url, key, models)}
+
+    def editorial_provider(self, name: str) -> LLMProvider | None:
+        return (self.editorial or self.providers).get(name)
 
     def rewrite_providers(self, tier: Tier, allow_paid: bool, *, review: bool = False) -> list[str]:
         if not allow_paid or settings.llm_routing_policy == "local_only":
             return []
         order = REVIEW_PROVIDERS if review else REWRITE_PROVIDERS
+        if settings.llm_provider == "groq":
+            order = order[::-1]
         return [name for name in order
-                if (p := self.providers.get(name)) and not p.is_local and p.configured() and p.model_for(tier)]
+                if (p := self.editorial_provider(name)) and not p.is_local and p.configured() and p.model_for(tier)]
 
     def candidates(self, tier: Tier, allow_paid: bool, prefer_paid: bool = False, *, task: str = "") -> list[Candidate]:
-        if task == "paper_rewrite" or task.startswith("rewrite_validation"):
+        if task in ("paper_rewrite", "rewrite_analysis", "rewrite_structure") or task.startswith("rewrite_validation"):
             if not allow_paid:
                 raise LLMError("Rewrite Paper requires an active account with paid tokens remaining.", retryable=False)
             names = self.rewrite_providers(tier, allow_paid, review=task.startswith("rewrite_validation"))
             if not names:
                 raise LLMError("Rewrite Paper requires OpenAI or Groq. Neither is available.", retryable=False)
-            return [Candidate(self.providers[name], model) for name in names
-                    if (model := self.providers[name].model_for(tier))]
+            override = {"paper_rewrite": settings.llm_language_model, "rewrite_analysis": settings.llm_analysis_model,
+                        "rewrite_structure": settings.llm_structure_model}.get(task)
+            return [Candidate(provider, override if override and name == settings.llm_provider else model)
+                    for name in names if (provider := self.editorial_provider(name))
+                    and (model := provider.model_for(tier))]
         local: list[Candidate] = []
         for name in ("ollama",):
             p = self.providers.get(name)
@@ -94,7 +129,10 @@ class ModelRouter:
         for cand in self.candidates(req.tier, allow_paid, req.prefer_paid, task=req.task):
             for attempt in range(settings.llm_max_retries + 1):
                 try:
-                    resp = await cand.provider.complete(req, cand.model)
+                    if req.task in ("paper_rewrite", "rewrite_analysis", "rewrite_structure"):
+                        resp = await editorial_call(cand.provider, req, cand.model)
+                    else:
+                        resp = await cand.provider.complete(req, cand.model)
                     if req.task == "paper_rewrite" and not resp.text.strip():
                         raise LLMError("Empty rewrite response", retryable=False)
                     if req.json_mode:
@@ -108,7 +146,8 @@ class ModelRouter:
                                 attempt=attempt, error=str(e)[:200])
                     if not e.retryable:
                         break
-                    await asyncio.sleep(min(2**attempt, 8))
+                    if attempt < settings.llm_max_retries:
+                        await asyncio.sleep(min(2**attempt, 8))
         raise LLMError(f"All LLM candidates failed: {last}", retryable=False)
 
     async def stream(self, req: LLMRequest, *, allow_paid: bool = False,

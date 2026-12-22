@@ -48,6 +48,38 @@ def req(**kw):
     return LLMRequest(messages=[Message("user", "hi")], **kw)
 
 
+async def test_editorial_budget_and_timeout(monkeypatch):
+    import asyncio
+
+    async def slow(*args):
+        await asyncio.sleep(2)
+
+    monkeypatch.setattr(settings, "llm_max_tokens", 321)
+    monkeypatch.setattr(settings, "llm_language_model", "configured-editor")
+    monkeypatch.setattr(settings, "llm_timeout", 0.01)
+    monkeypatch.setattr(settings, "llm_max_retries", 0)
+    writer, fallback = Paid(), Groq()
+    router = ModelRouter({"openai": writer, "groq": fallback})
+    assert (await router.complete(req(task="paper_rewrite"), allow_paid=True)).model == "configured-editor"
+    assert writer.calls[-1].max_tokens == 321
+    monkeypatch.setattr(writer, "complete", slow)
+    assert (await router.complete(req(task="paper_rewrite"), allow_paid=True)).provider == "groq"
+    with pytest.raises(LLMError):
+        await router.complete(req(task="rewrite_analysis"), allow_paid=False)
+
+
+def test_custom_endpoint_requires_its_own_key(monkeypatch):
+    monkeypatch.setattr(settings, "llm_base_url", "https://example.invalid/v1")
+    monkeypatch.setattr(settings, "llm_model", "example")
+    monkeypatch.setattr(settings, "openai_api_key", "test-only")
+    with pytest.raises(ValueError, match="Incomplete editorial"):
+        ModelRouter()
+    monkeypatch.setattr(settings, "llm_api_key", "editorial-test-only")
+    router = ModelRouter()
+    assert router.editorial_provider("openai").model_for("standard") == "example"
+    assert router.providers["openai"].model_for("standard") != "example"
+
+
 async def test_local_first_and_paid_never_used_without_consent(monkeypatch):
     monkeypatch.setattr(settings, "llm_routing_policy", "local_first")
     monkeypatch.setattr(settings, "llm_allow_paid_fallback", True)

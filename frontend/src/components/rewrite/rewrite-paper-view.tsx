@@ -17,11 +17,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/api-client";
 import {
   rewriteApi, type QualityScores, type RewriteFormat, type RewriteJob, type RewriteSection, type SectionQuality,
+  profiles, stages, type Intensity, type Language, type Profile, type WritingStyle,
 } from "@/lib/api/rewrite";
 import { cn, downloadBlob } from "@/lib/utils";
 import { HumanizationCheck } from "./humanization-check";
 
 const LAST_JOB_KEY = "hsai-last-rewrite-job";
+const STYLES = [
+  { value: "normal", label: "Normal", hint: "Plain, conversational wording for everyday readers." },
+  { value: "structured", label: "Clear & Structured", hint: "Main points first, with related steps grouped together." },
+  { value: "academic", label: "Academic", hint: "Precise terminology and careful distinctions between findings and interpretations." },
+] as const;
 
 function words(t: string | null | undefined) {
   return (t ?? "").trim().split(/\s+/).filter(Boolean).length;
@@ -68,18 +74,22 @@ function Paragraphs({ text, muted }: { text: string; muted?: boolean }) {
   );
 }
 
-function UploadStep({ onCreated }: { onCreated: (job: RewriteJob) => void }) {
+export function UploadStep({ onCreated }: { onCreated: (job: RewriteJob) => void }) {
   const [file, setFile] = React.useState<File | null>(null);
-  const [mode, setMode] = React.useState<"full" | "light">("full");
+  const [text, setText] = React.useState("");
+  const [mode, setMode] = React.useState<Intensity>("standard");
+  const [profile, setProfile] = React.useState<Profile>("auto");
+  const [language, setLanguage] = React.useState<Language>("auto");
+  const [style, setStyle] = React.useState<WritingStyle>("normal");
   const [busy, setBusy] = React.useState(false);
   const [drag, setDrag] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   const start = async () => {
-    if (!file) return;
+    if (!file && !text.trim()) return;
     setBusy(true);
     try {
-      onCreated(await rewriteApi.create(file, mode));
+      onCreated(await rewriteApi.create(file ?? text, mode, style, profile, language));
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
@@ -90,14 +100,21 @@ function UploadStep({ onCreated }: { onCreated: (job: RewriteJob) => void }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">1. Upload your paper</CardTitle>
+        <CardTitle className="text-base">1. Add your text or paper</CardTitle>
         <CardDescription>
-          Upload a text-based PDF, TXT or MD file of up to 15,000 words. Review each section and download as DOCX, PDF or TXT.
+          Up to 15,000 words. Editing and review use OpenAI and Groq where configured. Submit only material you may share with these providers.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        {!file && <Textarea aria-label="Paste text" placeholder="Paste your text here or choose a file below"
+          disabled={busy} rows={6} value={text} onChange={e => setText(e.target.value)} />}
+        {file && <Button variant="outline" disabled={busy} onClick={() => {
+          setFile(null);
+          if (inputRef.current) inputRef.current.value = "";
+        }}>Remove file</Button>}
         <button
           type="button"
+          disabled={busy || Boolean(text.trim())}
           onClick={() => inputRef.current?.click()}
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
           onDragLeave={() => setDrag(false)}
@@ -105,7 +122,7 @@ function UploadStep({ onCreated }: { onCreated: (job: RewriteJob) => void }) {
             e.preventDefault();
             setDrag(false);
             const f = e.dataTransfer.files?.[0];
-            if (f) setFile(f);
+            if (f && !text.trim() && !busy) setFile(f);
           }}
           className={cn(
             "flex w-full flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-10 text-center transition-colors",
@@ -119,27 +136,61 @@ function UploadStep({ onCreated }: { onCreated: (job: RewriteJob) => void }) {
           ) : (
             <>
               <span className="font-medium">Drop your paper here or click to choose a file</span>
-              <span className="text-xs text-muted-foreground">.pdf, .txt, .md</span>
+              <span className="text-xs text-muted-foreground">{text.trim() ? "Clear pasted text to upload" : "Text-based PDF, DOCX, TXT or MD"}</span>
             </>
           )}
         </button>
         <input
           ref={inputRef}
           type="file"
-          accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+          accept=".pdf,.docx,.txt,.md,application/pdf,text/plain,text/markdown"
           className="hidden"
           data-testid="rewrite-file-input"
           onChange={(e) => setFile(e.target.files?.[0] ?? null)}
         />
 
         <div className="grid gap-3 sm:grid-cols-2">
+          <label className="min-w-0 text-sm font-medium">Writing profile
+            <select className="mt-2 w-full rounded-md border bg-background p-2" disabled={busy}
+              value={profile} onChange={e => setProfile(e.target.value as Profile)}>
+              {Object.entries(profiles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>
+          <label className="text-sm font-medium">Language
+            <select className="mt-2 w-full rounded-md border bg-background p-2" disabled={busy}
+              value={language} onChange={e => setLanguage(e.target.value as Language)}>
+              <option value="auto">Keep original language</option><option value="en">English</option>
+              <option value="en-US">English (US)</option><option value="en-GB">English (UK)</option>
+            </select>
+          </label>
+        </div>
+        <fieldset disabled={busy}>
+          <legend className="mb-2 text-sm font-medium">Writing style</legend>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {STYLES.map(({ value, label, hint }) => (
+              <label key={value} className={cn(
+                "cursor-pointer rounded-lg border p-3 text-sm",
+                style === value ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/40",
+              )}>
+                <input type="radio" name="style" value={value} checked={style === value}
+                  onChange={() => setStyle(value)} className="mr-2 accent-primary" />
+                <span className="font-medium">{label}</span>
+                <span className="mt-1 block text-xs text-muted-foreground">{hint}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <div role="group" aria-label="Editing intensity" className="grid gap-3 sm:grid-cols-3">
           {([
-            ["full", "Full rewrite (recommended)", "Rework awkward sentences in natural language that fits your audience and keeps your voice."],
-            ["light", "Light polish", "Keeps your wording mostly as-is; fixes awkward phrasing and flow."],
+            ["light", "Light editing", "Correct grammar and clarify wording without reorganizing."],
+            ["standard", "Standard editing", "Improve sentence construction, readability and paragraph flow."],
+            ["full", "Deep editorial revision", "Restructure weak passages and remove redundancy while retaining evidence."],
           ] as const).map(([value, title, desc]) => (
             <button
               key={value}
               type="button"
+              disabled={busy}
+              aria-pressed={mode === value}
               onClick={() => setMode(value)}
               className={cn(
                 "rounded-lg border p-4 text-left transition-colors",
@@ -153,11 +204,11 @@ function UploadStep({ onCreated }: { onCreated: (job: RewriteJob) => void }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <Button size="lg" onClick={start} disabled={!file} loading={busy} data-testid="rewrite-start">
+          <Button size="lg" onClick={start} disabled={!file && !text.trim()} loading={busy} data-testid="rewrite-start">
             <Sparkles className="mr-1.5 h-4 w-4" /> Rewrite my paper
           </Button>
           <span className="text-xs text-muted-foreground">
-            Citations [1], numbers and technical terms are preserved; the References list is kept unchanged.
+            Check citations, figures and technical terms against the original before publication.
           </span>
         </div>
       </CardContent>
@@ -179,6 +230,15 @@ function DownloadBar({ job }: { job: RewriteJob }) {
     }
   };
   const done = isRewriteFinished(job);
+  const copy = async () => {
+    try {
+      const { blob } = await rewriteApi.download(job.id, "txt");
+      await navigator.clipboard.writeText(await blob.text());
+      toast.success("Draft copied");
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
   return (
     <Card className={cn(done && "border-success/50 bg-success/5")}>
       <CardContent className="flex flex-wrap items-center gap-3 py-4">
@@ -189,6 +249,7 @@ function DownloadBar({ job }: { job: RewriteJob }) {
           </div>
           <div className="text-xs text-muted-foreground">Includes title, authors, all sections and your original references.</div>
         </div>
+        {done && <Button variant="outline" onClick={copy}>Copy draft</Button>}
         {(["docx", "pdf", "txt"] as const).map((f) => (
           <Button key={f} variant={f === "docx" ? "default" : "outline"} disabled={!done}
             loading={busy === `${f}-rewritten`} onClick={() => get(f)} data-testid={`rewrite-download-${f}`}>
@@ -250,6 +311,7 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
   const threshold = q.threshold ?? 72;
   const ok = (q.reviewers ?? []).filter((r) => !r.error);
   const issues = ok.flatMap((r) => (r.issues ?? []).map((t) => ({ who: r.model ?? r.provider, t })));
+  if (q.style_issue) issues.unshift({ who: "Writing style", t: q.style_issue });
   const tips = ok.flatMap((r) => (r.suggestions ?? []).map((t) => ({ who: r.model ?? r.provider, t })));
   return (
     <details className={cn("rounded-md border p-3 text-sm", q.passed ? "border-success/40 bg-success/5" : "border-warning/40 bg-warning/5")}
@@ -258,7 +320,7 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
         <ShieldCheck className={cn("h-4 w-4", q.passed ? "text-success" : "text-warning")} />
         <span className="font-medium">Quality check: <span className={scoreColor(q.score ?? 0, threshold)}>{q.score}/100</span></span>
         <span className="text-xs text-muted-foreground">
-          {q.passed ? "Passed" : "Needs improvement"} · {q.pass_votes}/{ok.length} reviewer models approved ·{" "}
+          {q.passed ? "Passed" : "Needs improvement"} · {q.pass_votes}/{ok.length} reviews approved ·{" "}
           {ok.map((r) => r.model ?? r.provider).join(", ")}
         </span>
         <span className="ml-auto text-xs text-primary">Details</span>
@@ -320,7 +382,7 @@ function QualitySummary({ job }: { job: RewriteJob }) {
   const s = job.quality;
   if (!s) return null;
   const retained = job.sections.filter(section => section.kept_original).length;
-  const passed = !retained && s.sections_passed === s.sections_checked;
+  const passed = !retained && s.sections_passed === job.sections.filter(section => !section.verbatim).length;
   return (
     <Card className={cn(passed ? "border-success/50" : "border-warning/50")} data-testid="rewrite-quality-summary">
       <CardContent className="flex items-center gap-4 py-4">
@@ -342,7 +404,26 @@ function QualitySummary({ job }: { job: RewriteJob }) {
   );
 }
 
+export function Changes({ original, draft }: { original: string; draft: string }) {
+  const source = original.split(/(\s+)/);
+  let cursor = 0;
+  const parts: { changed: boolean; text: string }[] = [];
+  for (const token of draft.split(/(\s+)/)) {
+    const whitespace = !token.trim();
+    const match = whitespace ? -1 : source.slice(cursor, cursor + 80).indexOf(token);
+    const changed = whitespace ? parts.at(-1)?.changed ?? false : match < 0;
+    if (match >= 0) cursor += match + 1;
+    const last = parts.at(-1);
+    if (last && last.changed === changed) last.text += token;
+    else parts.push({ changed, text: token });
+  }
+  return <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+    {parts.map((part, i) => part.changed ? <mark key={i}>{part.text}</mark> : part.text)}
+  </div>;
+}
+
 function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSection }) {
+  const [highlight, setHighlight] = React.useState(false);
   const qc = useQueryClient();
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState("");
@@ -403,6 +484,22 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
           </div>
         )}
         <QualityPanel job={job} section={section} />
+        {section.preservation_issues?.length ? <p role="alert">Original retained: {section.preservation_issues.join(", ")}</p> : null}
+        {section.assessment && <details className="rounded-md border p-3 text-sm">
+          <summary className="cursor-pointer font-medium">Editorial assessment</summary>
+          {!section.assessment.independent_review && <p>Independent model review unavailable. Local checks only.</p>}
+          <dl className="my-2 grid gap-2 sm:grid-cols-2">
+            {Object.entries(section.assessment.dimensions).map(([name, result]) => (
+              <div key={name}><dt className="capitalize">{name.replaceAll("_", " ")}</dt>
+                <dd className="text-muted-foreground">{result.status.replaceAll("_", " ")}
+                  {result.issues.length > 0 && `: ${result.issues.join("; ")}`}</dd></div>
+            ))}
+          </dl>
+          {section.assessment.recommendations.map(t => <p key={t}>{t}</p>)}
+        </details>}
+        {!editing && rewritten && section.original !== rewritten && <label className="text-sm">
+          <input type="checkbox" checked={highlight} onChange={e => setHighlight(e.target.checked)} /> Highlight new wording
+        </label>}
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="rounded-md border bg-muted/30 p-4">
             <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Original</div>
@@ -419,7 +516,8 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
                 </div>
               </div>
             ) : rewritten ? (
-              <div className="max-h-[420px] overflow-y-auto pr-2"><Paragraphs text={rewritten} /></div>
+              <div className="max-h-[420px] overflow-y-auto pr-2">{highlight
+                ? <Changes original={section.original} draft={rewritten} /> : <Paragraphs text={rewritten} />}</div>
             ) : (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin" /> Waiting to be rewritten…
@@ -464,7 +562,9 @@ function JobView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
               <CardTitle className="text-lg leading-snug">{job.title}</CardTitle>
               <CardDescription className="mt-1">
                 {job.filename} · {job.word_count.toLocaleString()} words · {job.sections.length} sections ·{" "}
-                {job.mode === "full" ? "Full rewrite" : "Light polish"}
+                {job.mode === "full" ? "Deep editorial revision" : job.mode === "standard" ? "Standard editing" : "Light editing"}
+                {job.analysis && <> · {profiles[job.analysis.profile]}{job.analysis.inferred ? " (inferred)" : ""}</>}
+                {job.style && <> · {STYLES.find(({ value }) => value === job.style)?.label}</>}
                 {job.models.length > 0 && <> · model {job.models.join(", ")}</>}
               </CardDescription>
             </div>
@@ -473,14 +573,15 @@ function JobView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
         </CardHeader>
         <CardContent className="space-y-2">
           <div className="flex items-center justify-between text-sm">
-            <span className="font-medium">
+            <span role="status" className="font-medium">
               {isRewriteFinished(job) ? "2. Rewriting complete" :
+               job.status !== "error" && job.stage ? `2. ${stages[job.stage]}…` :
                job.status === "validating" ? "2. Reviewing and refining the draft…" :
                job.status === "error" ? "Rewriting failed" :
                job.status === "queued" ? "2. Queued, starting shortly…" :
                `2. Rewriting${current ? ` "${current.heading}"` : ""}…`}
             </span>
-            <span className="tabular-nums text-muted-foreground">{job.progress.done}/{job.progress.total} parts · {pct}%</span>
+            <span className="tabular-nums text-muted-foreground">{job.progress.done}/{job.progress.total} parts drafted · {pct}%</span>
           </div>
           <Progress value={pct} />
           {job.status === "error" && <p className="text-sm text-destructive">{job.error}</p>}

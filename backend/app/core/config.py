@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -67,6 +67,22 @@ class Settings(BaseSettings):
         "claude-3-5-sonnet-latest=3.00/15.00;gemini-1.5-flash=0.075/0.30;gemini-1.5-pro=1.25/5.00"
     )
     llm_max_retries: int = 2
+    llm_provider: Literal["openai", "groq"] = "openai"
+    llm_model: str = ""
+    llm_api_key: str = Field(default="", repr=False)
+    llm_base_url: str = ""
+    llm_temperature: float | None = Field(default=None, ge=0, le=2)
+    llm_max_tokens: int = Field(default=4096, ge=128, le=32768)
+    llm_timeout: float = Field(default=180, gt=0, le=600)
+    llm_analysis_model: str = ""
+    llm_structure_model: str = ""
+    llm_language_model: str = ""
+    llm_validation_model: str = ""
+
+    @field_validator("llm_temperature", mode="before")
+    @classmethod
+    def optional_temperature(cls, value):
+        return None if value == "" else value
 
     # "local_first": always prefer Ollama, escalate to paid providers only if allowed & needed.
     # "quality_first": prefer best configured paid model for heavy tasks.

@@ -48,13 +48,13 @@ def _run(coro_factory):
         reset_redis()  # the cached client is bound to the previous task's (closed) event loop
         sm = worker_sessionmaker()
         try:
-            await coro_factory(sm)
+            return await coro_factory(sm)
         finally:
             await sm.kw["bind"].dispose()
             await get_redis().aclose()
             reset_redis()
 
-    asyncio.run(main())
+    return asyncio.run(main())
 
 
 @celery_app.task(name="hsai.workflow", bind=True, autoretry_for=(ConnectionError,), retry_backoff=True,
@@ -93,7 +93,9 @@ def export_task(self, export_id: str):
 def paper_rewrite_task(self, job_id: str):
     from app.services.paper_rewrite import run_rewrite
 
-    _run(lambda sm: run_rewrite(sm, job_id))
+    if not _run(lambda sm: run_rewrite(sm, job_id)):
+        # A worker lost mid-call cannot release its lease. Do not acknowledge the only redelivery.
+        raise self.retry(countdown=120, max_retries=61)
 
 
 @celery_app.task(name="hsai.assessment", soft_time_limit=110, time_limit=120,

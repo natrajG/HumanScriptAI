@@ -1,0 +1,93 @@
+{
+  "engine": "baseline",
+  "dataset": "editorial_v1",
+  "mode": "full",
+  "retries": 2,
+  "prompt": "8fc6162",
+  "rows": [
+    {
+      "id": "natural-history",
+      "draft": "This view of life is impressive, originating from a few forms or possibly just one. As our planet continues its journey under the constant law of gravity, countless beautiful and remarkable forms have evolved from such a simple beginning and continue to do so.",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 527,
+          "cost_usd": 0.000101
+        }
+      ]
+    },
+    {
+      "id": "author-revision",
+      "draft": "This perspective on life is majestic. It suggests that the Creator initially infused a few forms, or perhaps just one, with life. As our planet continues its journey governed by the law of gravity, countless beautiful and extraordinary forms have emerged and continue to evolve from such simple beginnings.",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 537,
+          "cost_usd": 0.000105
+        }
+      ]
+    },
+    {
+      "id": "systems",
+      "draft": "To find out how long the lookup takes, we measured the index across 12 workloads. The index requires O(n) memory. It keeps an offset for each record but does not store the record itself [4].",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 506,
+          "cost_usd": 9.5e-05
+        }
+      ]
+    },
+    {
+      "id": "synthesis",
+      "draft": "Two studies compared the filters under different conditions. One study found a 6% reduction in noise [1]. The other reported a 2% reduction [2]. Because the sampling intervals differed, the results may not be directly comparable.",
+      "retained": true,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 548,
+          "cost_usd": 0.000111
+        },
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 660,
+          "cost_usd": 0.000128
+        }
+      ]
+    },
+    {
+      "id": "technical",
+      "draft": "Before connecting the probe, make sure to turn off the supply. Set the limit to 15 mA. If the indicator does not turn green, disconnect the probe and check the fuse.",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 496,
+          "cost_usd": 9.2e-05
+        }
+      ]
+    },
+    {
+      "id": "experiment",
+      "draft": "We measured the mass of each sample after 24 hours. Did we find a mean difference of 4 mg (p = 0.08)? This result may indicate evaporation, but we did not measure humidity. Therefore, we cannot determine whether evaporation or other factors caused this difference.",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 542,
+          "cost_usd": 0.000107
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "engine": "baseline",
+  "dataset": "editorial_v2",
+  "mode": "full",
+  "retries": 2,
+  "prompt": "8fc6162",
+  "rows": [
+    {
+      "id": "natural-history",
+      "draft": "This view of life is impressive, originating from just a few forms or possibly one. While the planet continues to move in accordance with the fixed law of gravity, countless beautiful and remarkable forms have evolved from such a simple beginning and continue to do so.",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 529,
+          "cost_usd": 0.000102
+        }
+      ]
+    },
+    {
+      "id": "author-revision",
+      "draft": "This view of life is remarkable, as it suggests that the Creator initially infused a few forms, or perhaps just one, with life. While this planet continues to orbit according to the fixed law of gravity, countless beautiful and extraordinary forms have emerged and are still evolving from such a simple beginning.",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 540,
+          "cost_usd": 0.000107
+        }
+      ]
+    },
+    {
+      "id": "systems",
+      "draft": "To find out how long the lookup takes, we measured the index across 12 different workloads. The index requires O(n) memory and keeps an offset for each record, but it does not store the record itself [4].",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 508,
+          "cost_usd": 9.6e-05
+        }
+      ]
+    },
+    {
+      "id": "literature",
+      "draft": "The timing of the interviews varied between the two surveys. Did Lee (2019) interview participants at discharge? Yes. Did Chen (2021) interview them after 6 months? Yes. This difference in timing may explain the differing estimates of satisfaction from the surveys.",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 538,
+          "cost_usd": 0.000105
+        }
+      ]
+    },
+    {
+      "id": "maintenance",
+      "draft": "In order to record the error, open the diagnostics panel and copy the message to the log. Do not clear the buffer until the log has been saved. If the message recurs, repeat the procedure after 10 minutes.",
+      "retained": true,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 498,
+          "cost_usd": 9.2e-05
+        },
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 584,
+          "cost_usd": 0.000107
+        }
+      ]
+    },
+    {
+      "id": "botany",
+      "draft": "We monitored 18 seedlings in each tray over a 7-day period. Did the shaded seedlings grow less? Yes, they grew an average of 3 mm less [2]. Since the trays had varying amounts of water, we can't solely attribute the growth difference to shade.",
+      "retained": false,
+      "calls": [
+        {
+          "model": "openai:gpt-4o-mini",
+          "temperature": 0.55,
+          "tokens": 515,
+          "cost_usd": 0.000102
+        }
+      ]
+    }
+  ]
+}

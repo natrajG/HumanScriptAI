@@ -25,6 +25,7 @@ export interface SectionQuality {
   score?: number;
   scores?: QualityScores;
   passed?: boolean;
+  style_issue?: string;
   pass_votes?: number;
   threshold?: number;
   reviewers?: QualityReviewer[];
@@ -42,12 +43,39 @@ export interface RewriteSection {
   auto_revised?: boolean;
   kept_original?: boolean;
   quality?: SectionQuality;
+  preservation_issues?: string[];
+  assessment?: {
+    dimensions: Record<string, { status: "passed" | "needs_review" | "unavailable"; issues: string[]; score: number | null }>;
+    independent_review: boolean;
+    evidence_issues: string[];
+    recommendations: string[];
+  };
 }
+
+export type WritingStyle = "normal" | "structured" | "academic";
+export const profiles = {
+  auto: "Automatic", research: "Academic research paper", ieee: "IEEE conference paper",
+  journal: "Journal article", scientific: "Scientific research", engineering: "Engineering and technical documentation",
+  cs: "Computer science research", literature: "Literature review", thesis: "Thesis and dissertation",
+  professional: "General professional writing", business: "Business and technical reports",
+};
+export type Profile = keyof typeof profiles;
+export type Language = "auto" | "en" | "en-US" | "en-GB";
+export type Intensity = "light" | "standard" | "full";
+export const stages = {
+  analysis: "Analyzing content", evidence: "Checking research terminology", structure: "Improving structure",
+  language: "Editing language", validation: "Validating meaning", output: "Preparing final output",
+  queued: "Queued", done: "Rewriting complete",
+};
 
 export interface RewriteJob {
   id: string;
   filename: string;
-  mode: "full" | "light";
+  mode: Intensity;
+  stage?: keyof typeof stages;
+  analysis?: { profile: Profile; inferred: boolean };
+  language?: Language;
+  style?: WritingStyle;
   title: string;
   author_lines: string[];
   keywords: string;
@@ -70,10 +98,15 @@ export interface RewriteJob {
 export type RewriteFormat = "docx" | "pdf" | "txt";
 
 export const rewriteApi = {
-  create: (file: File, mode: "full" | "light") => {
+  create: (input: File | string, mode: Intensity, style: WritingStyle = "normal",
+           profile: Profile = "auto", language: Language = "auto") => {
     const fd = new FormData();
-    fd.append("file", file);
+    if (typeof input === "string") fd.append("text", input);
+    else fd.append("file", input);
+    fd.append("language", language);
+    fd.append("profile", profile);
     fd.append("mode", mode);
+    fd.append("style", style);
     return api.post<RewriteJob>("/rewrite/jobs", fd);
   },
   get: (id: string) => api.get<RewriteJob>(`/rewrite/jobs/${id}`),

@@ -1,0 +1,145 @@
+{
+  "rubric": "editorial-review-1",
+  "model": "groq:openai/gpt-oss-120b",
+  "temperature": 0.1,
+  "rows": [
+    {
+      "id": "natural-history",
+      "ratings": {
+        "source": {
+          "meaning": 3,
+          "grammar": 5,
+          "suitability": 2,
+          "coherence": 5
+        },
+        "baseline": {
+          "meaning": 4,
+          "grammar": 5,
+          "suitability": 4,
+          "coherence": 5
+        },
+        "current": {
+          "meaning": 4,
+          "grammar": 5,
+          "suitability": 4,
+          "coherence": 5
+        }
+      }
+    },
+    {
+      "id": "author-revision",
+      "ratings": {
+        "baseline": {
+          "meaning": 3,
+          "grammar": 5,
+          "suitability": 3,
+          "coherence": 4
+        },
+        "current": {
+          "meaning": 3,
+          "grammar": 5,
+          "suitability": 2,
+          "coherence": 4
+        },
+        "source": {
+          "meaning": 2,
+          "grammar": 5,
+          "suitability": 2,
+          "coherence": 4
+        }
+      }
+    },
+    {
+      "id": "systems",
+      "ratings": {
+        "current": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        },
+        "source": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        },
+        "baseline": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        }
+      }
+    },
+    {
+      "id": "literature",
+      "ratings": {
+        "source": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        },
+        "baseline": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 4,
+          "coherence": 4
+        },
+        "current": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        }
+      }
+    },
+    {
+      "id": "maintenance",
+      "ratings": {
+        "baseline": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        },
+        "current": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        },
+        "source": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        }
+      }
+    },
+    {
+      "id": "botany",
+      "ratings": {
+        "current": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        },
+        "source": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 5,
+          "coherence": 5
+        },
+        "baseline": {
+          "meaning": 5,
+          "grammar": 5,
+          "suitability": 4,
+          "coherence": 4
+        }
+      }
+    }
+  ]
+}

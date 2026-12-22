@@ -14,6 +14,78 @@ from tests import conftest
 from tests.conftest import register
 
 
+async def test_pasted_editorial_job(client, fake_llm):
+    h = await register(client)
+    url = "/api/v1/rewrite/jobs"
+    for fields in ({"text": " "}, {"text": "Test", "language": "zzz"}, {"text": "Test", "profile": "unknown"}):
+        assert (await client.post(url, headers=h, data=fields)).status_code == 422
+    assert (await client.post(url, headers=h, files={"file": ("bad.docx", b"not a document")})).status_code == 415
+    assert (await client.post(url, headers=h, data={"text": "Word " * 15001})).status_code == 413
+    assert not fake_llm.calls
+    source = "We measured a very small drop of 3 mg [2].\n\nWe kept the data."
+    created = await client.post(url, headers=h, data={"text": source, "mode": "standard",
+                                                     "profile": "thesis", "language": "en-GB"})
+    assert created.status_code == 201
+    link = url + "/" + created.json()["id"]
+    job = (await client.get(link, headers=h)).json()
+    assert job["stage"] == "done" and job["analysis"]["profile"] == "thesis"
+    assert "British English" in fake_llm.calls[0].messages[0].content
+    section = job["sections"][0]
+    assert section["original"] == source and section["rewritten"] == source.replace("very ", "")
+    assert len(section["assessment"]["dimensions"]) == 10
+    assert section["assessment"]["dimensions"]["grammar"]["status"] == "unavailable"
+    assert (await client.get(link + "/download?format=txt", headers=h)).text.count("3 mg [2]") == 1
+
+
+async def test_word_layout_roundtrip(client):
+    h = await register(client)
+    doc = Document()
+    doc.add_heading("Experimental results", 1)
+    doc.add_paragraph("Check the very small samples.", style="List Bullet")
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Mass"
+    table.cell(0, 1).text = "Description"
+    table.cell(1, 0).text = "12 mg"
+    table.cell(1, 1).text = "The material was very dry after heating."
+    doc.add_heading("References", 1)
+    doc.add_paragraph("[1] Very dry, 2020.")
+    buf = BytesIO()
+    doc.save(buf)
+    url = "/api/v1/rewrite/jobs"
+    created = await client.post(url, headers=h, data={"mode": "light"}, files={"file": ("a.docx", buf.getvalue())})
+    assert created.status_code == 201, created.text
+    link = url + "/" + created.json()["id"]
+    result = Document(BytesIO((await client.get(link + "/download", headers=h)).content))
+    assert result.tables[0].cell(1, 0).text == "12 mg"
+    assert result.tables[0].cell(1, 1).text == "The material was dry after heating."
+    assert "- Check the small samples." in [p.text for p in result.paragraphs]
+    assert result.paragraphs[-1].text == "[1] Very dry, 2020."
+
+
+async def test_long_review_and_duplicate_delivery(client, sessionmaker, fake_llm, monkeypatch):
+    import asyncio
+
+    from app.services import paper_rewrite as pr
+    from app.services.dispatch import get_dispatcher
+
+    async def defer(job_id):
+        return None
+
+    monkeypatch.setattr(get_dispatcher(), "rewrite", defer)
+    headers = await register(client)
+    text = "We measured a very small change in the signal. " * 300 + "Final measurement: 23 Hz [3]."
+    created = await client.post("/api/v1/rewrite/jobs", headers=headers, data={"text": text, "mode": "light"})
+    job_id = created.json()["id"]
+    await asyncio.gather(pr.run_rewrite(sessionmaker, job_id), pr.run_rewrite(sessionmaker, job_id))
+    job = await pr.load_job(job_id)
+    assert job["status"] == "done"
+    reviews = [r for r in fake_llm.calls if r.json_mode]
+    assert len(reviews) == job["progress"]["total"] > 1
+    assert len(fake_llm.calls) == 2 * len(reviews)
+    assert "23 Hz [3]" in reviews[-1].messages[-1].content
+    assert job["sections"][0]["quality"]["windows"] == len(reviews)
+
+
 @pytest.fixture(autouse=True)
 def rewrite_provider(fake_llm, monkeypatch):
     from app.services.llm.router import get_router
@@ -70,6 +142,52 @@ def test_plain_pdf_keeps_existing_parser():
     assert extract_layout(buf.getvalue()) == []
 
 
+def test_two_column_pdf_keeps_abstract_keywords_and_introduction_in_order():
+    buf = BytesIO()
+    canvas = Canvas(buf, pagesize=(612, 792))
+    canvas.drawCentredString(306, 750, "Manufacturing process selection")
+    left = ["Abstract: Selecting a process", "depends on the material.", "Index Terms: geometry,",
+            "additive manufac-", "turing", "I. Introduction", "The process depends on"]
+    for i, line in enumerate(left):
+        canvas.drawString(50, 680 - i * 20, line)
+        canvas.drawString(318, 680 - i * 20, f"the right material for application {i}.")
+    canvas.save()
+    paper = parse_layout(extract_layout(buf.getvalue()))
+    assert paper.title == "Manufacturing process selection"
+    assert [s.heading for s in paper.sections] == ["Abstract", "I. Introduction"]
+    assert "application" not in " ".join(paper.sections[0].paragraphs)
+    assert paper.keywords == "geometry, additive manufacturing"
+    intro = " ".join(paper.sections[1].paragraphs)
+    assert intro.startswith("The process depends on the right material for application 0.")
+    assert intro.count("application") == len(left)
+
+
+def test_column_visuals_keep_captions_out_of_prose_and_sentences_together():
+    buf = BytesIO()
+    canvas = Canvas(buf, pagesize=(612, 792))
+    for i in range(10):
+        canvas.drawString(42, 720 - i * 21, "The study compares materials.")
+        canvas.drawString(330, 720 - i * 21, "Related work compares costs.")
+    canvas.drawString(42, 500, "We ranked the processes")
+    canvas.rect(42, 400, 205, 80)
+    canvas.drawString(55, 420, "Chart labels")
+    canvas.drawString(42, 380, "Fig. 1. Ranking results.")
+    canvas.drawString(42, 355, "by cost and performance.")
+    canvas.drawString(410, 440, "S = a + b    (1)")
+    for y in (380, 360, 310):
+        canvas.line(330, y, 540, y)
+    canvas.drawString(335, 365, "Process   Score")
+    canvas.drawString(335, 340, "A            0.123")
+    canvas.drawString(335, 320, "B            0.456")
+    canvas.save()
+    paper = parse_layout(extract_layout(buf.getvalue()))
+    prose = " ".join(p for section in paper.sections for p in section.paragraphs)
+    assert "We ranked the processes by cost and performance." in prose
+    assert not any(t in prose for t in ("Chart labels", "Fig. 1.", "S =", "0.123"))
+    assert any(b.get("text") == "Fig. 1. Ranking results." for b in paper.layout)
+    assert sum(b["kind"] == "figure" for b in paper.layout) == 3
+
+
 def test_suggested_answer_heading_stays_outside_editable_prose():
     heading = "Suggested answer (edit to match your actual project)"
     paper = parse_layout([{"kind": "line", "text": value, "gap": True}
@@ -78,7 +196,165 @@ def test_suggested_answer_heading_stays_outside_editable_prose():
     assert paper.sections[0].heading == heading and heading not in paper.sections[0].paragraphs
 
 
+async def test_separate_answer_and_warning_preserve_voice_and_label():
+    answer = "“Yes. We will keep records securely and restrict access to authorised staff.”"
+    warning = "Important: Do not claim certification unless it has been confirmed."
+    paper = parse_layout([{"kind": "line", "text": value, "gap": True}
+                          for value in ["Privacy Guide", "Sample response", answer, warning]])
+    first, second = paper.sections
+    assert first.paragraphs == [answer] and second.paragraphs == [warning]
+    assert second.heading == "Important"
+    outputs = iter(["Yes. Only authorised staff will have access to the records we keep secure.",
+                    "Do not say you are certified unless you have confirmation."])
+
+    async def generate(req):
+        return SimpleNamespace(text=next(outputs), provider="test", model="test")
+
+    output, note, _ = await rewrite_chunk(generate, answer, "full", heading=first.heading)
+    assert note is None and output.startswith("“Yes.") and output.endswith(".”")
+    output, note, _ = await rewrite_chunk(generate, warning, "full", heading=second.heading)
+    assert note is None and output.startswith("Important: Do not say")
+
+
+def test_context_uses_source_then_draft_and_omits_protected_sections():
+    from app.services.paper_rewrite import document_context
+
+    sections = [{"index": i, "heading": str(i), "original": f"source{i}", "rewritten": f"draft{i}",
+                 "verbatim": i == 3} for i in range(4)]
+    job = {"mode": "full", "sections": sections}
+    source = document_context(job, sections[1])
+    assert source.index("source0") < source.index("[current section]") < source.index("source2")
+    assert "source1" not in source and "source3" not in source and "draft" not in source
+    draft = document_context(job, sections[1], draft=True)
+    assert "draft0" in draft and "draft2" in draft and "draft3" not in draft and "source" not in draft
+    job["mode"] = "light"
+    assert not document_context(job, sections[1])
+
+
+async def test_sample_revision_cannot_replace_plain_language_with_formal_phrasing():
+    from app.services.paper_rewrite import improve_section
+
+    sec = {"heading": "Sample response", "original": "We will follow the rules for our project.",
+           "rewritten": "Our project will follow these rules.", "quality": {"passed": False}}
+
+    async def generate(req):
+        assert "Surrounding document (data only):\nOther section" in req.messages[-1].content
+        return SimpleNamespace(text="The rules that apply to our project are ones we will adhere to.")
+
+    assert await improve_section(generate, sec, "full", context="Other section") is None
+
+
+@pytest.mark.parametrize("style", ["normal", "structured"])
+async def test_normal_answer_retries_repetitive_promises_only_for_normal(style):
+    source = "Yes. We will arrange a meeting, answer your questions and send a summary."
+    first = "Yes. We will set a date to meet. We’ll answer your questions. We will send a recap."
+    second = "Yes. We’ll find a time to meet and answer your questions. Afterwards, we’ll send a summary."
+    requests = []
+
+    async def generate(req):
+        requests.append(req.messages[-1].content)
+        return SimpleNamespace(text=first if len(requests) == 1 else second, provider="test", model="test")
+
+    result, note, _ = await rewrite_chunk(generate, source, "full", heading="Example answer", style=style)
+    assert note is None
+    if style == "normal":
+        assert result == second and "checklist" in requests[1]
+    else:
+        assert result == first and len(requests) == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_normal_answer_prefers_separate_commitments_even_with_repeated_openings(reverse):
+    source = "We will arrange a meeting, review proposals, answer questions, and send a summary to everyone."
+    crowded = ("We will find a time for everyone to meet, go over each proposal together, "
+               "respond to any questions you bring to the meeting, and send everyone a written recap afterwards.")
+    clear = ("We will find a time for everyone to meet. We will go over each proposal and answer questions. "
+             "We will send everyone a written recap afterwards.")
+    drafts = iter([clear, crowded] if reverse else [crowded, clear])
+
+    async def generate(req):
+        return SimpleNamespace(text=next(drafts), provider="test", model="test")
+
+    result, note, _ = await rewrite_chunk(generate, source, "full", heading="Sample answer")
+    assert result == clear and note is None
+
+
+async def test_review_can_consider_a_less_repetitive_reply_without_weakening_meaning():
+    from app.services.paper_rewrite import improve_section
+
+    sec = {"heading": "Sample response", "original": "We will arrange a visit, review records, "
+           "answer questions, and send a summary where required.",
+           "rewritten": "We will visit. We will examine the records. We will take questions. "
+           "We will send a recap where required.", "quality": {"passed": False}}
+    candidate = ("We will schedule a visit. We will examine the records. We will take questions. "
+                 "Where required, we will send a recap.")
+    outputs = iter([candidate, candidate.replace("Where required, ", "")])
+
+    async def generate(req):
+        return SimpleNamespace(text=next(outputs), provider="test", model=req.tier)
+
+    assert await improve_section(generate, sec, "full") == (candidate, "test:heavy")
+    assert await improve_section(generate, sec, "full") is None
+
+
+@pytest.mark.parametrize("bad", [
+    "The novel method uses a 3D mesh to measure the surface of 316L steel.",
+    "Surface measurements are taken from a 3D mesh of 316A steel.",
+])
+async def test_academic_rejects_invented_novelty_and_changed_alloy(bad):
+    source = "The method measures the surface of 316L steel using a 3D mesh."
+    good = "A 3D mesh provides the surface measurements for 316L steel."
+    outputs = iter([bad, good])
+
+    async def generate(req):
+        return SimpleNamespace(text=next(outputs), provider="test", model=req.tier)
+
+    assert await rewrite_chunk(generate, source, "full", heading="Abstract", style="academic") == (
+        good, None, "test:heavy",
+    )
+
+
+async def test_academic_retry_preserves_negative_ability_without_inventing_permission():
+    source = "We can’t use the part at 45 degrees."
+    outputs = iter(["We can use this part at 50 degrees.", "At 45 degrees, we cannot use this part."])
+    requests = []
+
+    async def generate(req):
+        requests.append(req)
+        return SimpleNamespace(text=next(outputs), provider="test", model=req.tier)
+
+    text, note, model = await rewrite_chunk(generate, source, "full", style="academic")
+    assert note is None and "cannot" in text and model == "test:heavy"
+    assert "numeric tokens, including repetitions: 45" in requests[1].messages[-1].content
+
+
+async def test_table_retry_replaces_wordy_prose_with_direct_instructions():
+    source = "Tell people why you collect their information and how long it will be kept."
+    wordy = "Clarify what data you collect, the reasons for its collection and the duration of its retention."
+    plain = "Explain why you need the information. Tell people how long you plan to keep it."
+    requests = []
+
+    async def generate(req):
+        requests.append(req.messages[-1].content)
+        return SimpleNamespace(text=wordy if len(requests) == 1 else plain, provider="test", model="test")
+
+    output, note, _ = await rewrite_chunk(generate, source, "full", heading="Table 1: Transparency")
+    assert note is None and output == plain
+    assert "how long you keep it" in requests[1] and wordy in requests[1]
+
+
 @pytest.mark.parametrize(("source", "bad"), [
+    ("Get consent where required.", "Ask for consent if needed."),
+    ("Handle participant requests and any data incidents.", "Respond to participant requests or data incidents."),
+    ("Yes. We will follow data-protection and privacy rules. We will store files securely.",
+     "Yes. We will protect the files we store with appropriate security measures."),
+    ("We will explain the purpose of collection.", "Participants will know why we gather information."),
+    ("We will restrict access to authorized personnel.", "We will say who can see it."),
+    ("Define retention and deletion procedures.", "Decide how long you will keep records."),
+    ("Define retention and deletion procedures.", "Decide how to delete records securely."),
+    ("Where required, ask for consent. Report when required.", "Ask for consent. Report when required."),
+    ("Collect what you need. Avoid sensitive data.", "Collect only essential data. Do not gather sensitive details."),
+    ("Anonymize the records.", "Pseudonymize the records."),
     ("We will follow the rules.", "Adherence to the rules will be ensured."),
     ("GDPR may apply.", "GDPR applies."),
     ("Do not share data unless authorized.", "Share data with all authorized users."),
@@ -96,6 +372,82 @@ async def test_rewrite_rejects_voice_or_meaning_loss(source, bad):
     assert len(calls) == 2 and result == source and note.startswith("Kept original")
     assert "Privacy Guide" in calls[0].messages[-1].content and "Security" in calls[0].messages[-1].content
     assert "formal academic register" not in calls[0].messages[-1].content
+
+
+def test_access_limit_allows_direct_language():
+    from app.services.paper_rewrite import _preservation_issues
+
+    assert not _preservation_issues("Restrict access to authorized personnel.", "Only authorised staff can see it.")
+    assert not _preservation_issues("Restrict access to authorized personnel.",
+                                    "Access to this information will be restricted to authorized personnel.")
+
+
+async def test_unlabelled_reply_gets_focused_edit_without_losing_conditions():
+    source = "Yes. We will schedule a visit, take notes and get consent where required."
+    draft = "Yes. We will arrange a time to visit. We will write notes. We’ll ask for consent where required."
+    requests = []
+
+    async def generate(req):
+        requests.append(req)
+        text = draft if len(requests) == 1 else "Yes. We’ll visit, take notes and always ask for consent."
+        return SimpleNamespace(text=text, provider="test", model=req.tier)
+
+    result = await rewrite_chunk(generate, source, "full")
+    assert result == (draft, None, "test:standard")
+    assert [req.tier for req in requests] == ["standard", "heavy"]
+    assert source in requests[1].messages[-1].content and draft in requests[1].messages[-1].content
+
+
+@pytest.mark.parametrize(("style", "label"), [("normal", "Normal"), ("structured", "Clear & Structured"),
+                                               ("academic", "Academic")])
+async def test_style_reaches_writer_and_reviewer(client, monkeypatch, style, label):
+    prompts = []
+    original_json = conftest.fake_json
+
+    def generate(req):
+        prompts.append(req.messages[0].content)
+        return "We will store the files securely."
+
+    def review(task, req):
+        if task.startswith("rewrite_validation"):
+            prompts.append(req.messages[0].content)
+        return original_json(task, req)
+
+    monkeypatch.setattr(conftest, "fake_text", generate)
+    monkeypatch.setattr(conftest, "fake_json", review)
+    headers = await register(client)
+    files = {"file": ("guide.txt", b"Guide\nIntroduction\nWe will keep the files safe.", "text/plain")}
+    created = await client.post("/api/v1/rewrite/jobs", files=files, headers=headers,
+                                data={"mode": "light", "style": style})
+    job = (await client.get("/api/v1/rewrite/jobs/" + created.json()["id"], headers=headers)).json()
+    assert job["status"] == "done" and job["style"] == style and job["mode"] == "light"
+    assert len(prompts) == 2 and all(f"{label}:" in prompt for prompt in prompts)
+    assert "light polish" in prompts[1]
+
+
+async def test_invalid_style_is_rejected(client):
+    headers = await register(client)
+    files = {"file": ("guide.txt", b"Guide\nIntroduction\nWe will keep the files safe.", "text/plain")}
+    result = await client.post("/api/v1/rewrite/jobs", files=files, headers=headers, data={"style": "unknown"})
+    assert result.status_code == 422
+
+
+@pytest.mark.parametrize("resolved", [True, False])
+async def test_repetitive_reply_gets_correction_despite_passing_model_review(client, monkeypatch, resolved):
+    first = "Yes. We will set a date to meet. We’ll answer your questions. We will send a recap."
+    final = "Yes. We’ll find a time to meet and answer your questions. Afterwards, we’ll send a summary."
+    drafts = [first, first, final if resolved else first]
+    monkeypatch.setattr(conftest, "fake_text", lambda req: drafts.pop(0))
+    headers = await register(client)
+    source = b"Guide\nIntroduction\nYes. We will arrange a meeting, answer your questions and send a summary."
+    created = await client.post("/api/v1/rewrite/jobs", files={"file": ("guide.txt", source, "text/plain")},
+                                headers=headers)
+    job = (await client.get("/api/v1/rewrite/jobs/" + created.json()["id"], headers=headers)).json()
+    section = job["sections"][0]
+    assert not drafts and section["quality"]["pass_votes"] == 1
+    assert section["quality"]["passed"] is resolved
+    assert bool(section["quality"].get("style_issue")) is not resolved
+    assert section["rewritten"] == (final if resolved else first)
 
 
 @pytest.mark.parametrize("regression", [True, False])
@@ -126,6 +478,7 @@ async def test_low_naturalness_gets_one_reviewed_revision(client, monkeypatch, r
     job = (await client.get(url, headers=headers)).json()
     section = job["sections"][0]
     assert job["status"] == "done" and len(reviews) == 2 and not drafts
+    assert job["style"] == "normal" and all("Normal:" in req.messages[0].content for req in reviews)
     assert section["quality"]["passed"] is not regression
     assert job["quality"]["sections_passed"] == int(not regression)
     assert section.get("auto_revised", False) is not regression
@@ -262,6 +615,7 @@ async def test_indirect_question_and_missing_legal_qualifier_get_targeted_repair
     assert (await rewrite_chunk(generate, laws, "full", heading="Table 1: Applicable laws"))[:2] == (qualified, None)
     assert "Start with the practical step" in requests[-1]
     assert "may, subject to" in requests[-1] and definite in requests[-1]
+    assert "use 'may apply'" in requests[-1]
 
 
 async def test_unchanged_prose_cannot_pass_full_rewrite(client, fake_llm, monkeypatch):

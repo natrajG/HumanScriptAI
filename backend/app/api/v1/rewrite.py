@@ -16,8 +16,11 @@ from app.models import User
 from app.services import paper_rewrite as pr
 from app.services.ai import AIContext, _paid_allowed
 from app.services.dispatch import get_dispatcher
-from app.services.documents import InvalidDocument, extract_pages, validate_upload
+from app.services.documents import DOCX_TYPE, InvalidDocument, extract_pages, validate_upload
+from app.services.editorial import PROMPT_VERSION, Language, Profile, brief
+from app.services.rewrite_docx import word_layout
 from app.services.rewrite_pdf import extract_layout
+from app.services.rewrite_styles import WritingStyle
 
 router = APIRouter(prefix="/rewrite", tags=["rewrite"])
 
@@ -30,29 +33,43 @@ async def _own_job(job_id: str, user: User) -> dict:
 
 
 @router.post("/jobs", status_code=201)
-async def create_job(file: UploadFile = File(...), mode: Literal["full", "light"] = Form("full"),
+async def create_job(file: UploadFile | None = File(None), text: str | None = Form(None),
+                     mode: Literal["full", "light", "standard"] = Form("full"),
+                     profile: Profile = Form("auto"), language: Language = Form("auto"),
+                     style: WritingStyle = Form("normal"),
                      user: User = Depends(ai_rate_limit)):
     limit = min(settings.max_upload_mb, 40) * 1024 * 1024
-    data = await file.read(limit + 1)
+    if bool(file) == bool(text and text.strip()):
+        raise HTTPException(422, "Provide either one document or non-empty pasted text")
+    filename = (file.filename or "upload") if file else "pasted.txt"
+    data = await file.read(limit + 1) if file else (text or "").encode()
     if len(data) > limit:
         raise HTTPException(413, f"File exceeds {settings.max_upload_mb} MB")
     try:
-        ctype = validate_upload(file.filename or "upload", file.content_type or "", data, settings.max_upload_mb)
-        pages = extract_pages(data, ctype)
+        ctype = await run_in_threadpool(validate_upload, filename, file.content_type if file else "text/plain",
+                                        data, settings.max_upload_mb)
+        pages = await run_in_threadpool(extract_pages, data, ctype)
     except InvalidDocument as e:
         raise HTTPException(415, str(e)) from None
     if not any(p.text.strip() for p in pages):
         raise HTTPException(400, "No extractable text found (scanned PDFs are not supported yet)")
-    try:
-        layout = await run_in_threadpool(extract_layout, data) if ctype == "application/pdf" else []
-    except InvalidDocument as e:
-        raise HTTPException(415, str(e)) from None
-    paper = pr.parse_layout(layout) if layout else pr.parse_paper(pages)
-    words = (sum(len(p.text.split()) for p in pages) if layout
-             else sum(len(" ".join(s.paragraphs).split()) for s in paper.sections))
+    words = sum(len(p.text.split()) for p in pages)
     if words > pr.MAX_WORDS:
         raise HTTPException(413, f"Paper is {words} words; the limit is {pr.MAX_WORDS} words per rewrite")
-    job = pr.new_job(user.id, file.filename or "paper", paper, mode)
+    try:
+        if ctype == DOCX_TYPE:
+            layout = await run_in_threadpool(word_layout, data)
+        else:
+            layout = await run_in_threadpool(extract_layout, data) if ctype == "application/pdf" else []
+    except InvalidDocument as e:
+        raise HTTPException(415, str(e)) from None
+    paper = (await run_in_threadpool(pr.parse_layout, layout) if layout
+             else await run_in_threadpool(pr.parse_paper, pages))
+    job = pr.new_job(user.id, filename, paper, mode, style)
+    if any(len(c["original"]) > 9000 or len(c["original"].split()) > 1500
+           for s in job["sections"] for c in s["chunks"]):
+        raise HTTPException(422, "An unbroken sentence or expression is too long to edit safely. Split it first.")
+    job.update(profile=profile, language=language, stage="queued", prompt_version=PROMPT_VERSION)
     await pr.save_job(job)
     await get_dispatcher().rewrite(job["id"])
     return pr.public_job(job)
@@ -77,6 +94,8 @@ async def edit_section(job_id: str, index: int, body: SectionEditIn, user: User 
     job["sections"][index]["rewritten"] = body.rewritten
     job["sections"][index]["edited"] = True
     job["sections"][index].pop("kept_original", None)
+    job["sections"][index].pop("assessment", None)
+    job["sections"][index].pop("preservation_issues", None)
     if job["sections"][index].get("quality"):
         job["sections"][index]["quality"] = {"status": "stale"}
         from app.services.quality.rewrite_validation import summarize
@@ -101,7 +120,7 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
                     task="rewrite_validation", allow_paid=True)
     async with sm() as db:
         paid_ok = await _paid_allowed(db, ctx)
-        if sec.get("kept_original") or (paid_ok and pr.collect_review_feedback(sec)):
+        if paid_ok and (sec.get("kept_original") or pr.collect_review_feedback(sec)):
             # A previous review already left concrete feedback on this exact text: address it before re-scoring,
             # so "Re-check" actually improves the section instead of just re-grading the same words.
             from app.services.ai import complete
@@ -111,7 +130,9 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
                 await db.commit()
                 return resp
 
-            improved = await pr.improve_section(complete_fn, sec, job["mode"], job["title"])
+            improved = await pr.improve_section(complete_fn, sec, job["mode"], job["title"],
+                                                 pr.document_context(job, sec, draft=True),
+                                                 style=job.get("style", "normal"), brief=brief(job, sec["original"]))
             if not improved and sec.get("kept_original"):
                 raise HTTPException(422, "Retry did not produce a faithful new draft. Original text retained.")
             if improved:
