@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Literal
 
@@ -114,6 +115,10 @@ async def validate_section(job_id: str, index: int, request: Request, user: User
         raise HTTPException(409, "Wait until the rewrite has finished")
     sm = request.app.state.sessionmaker
     sec = job["sections"][index]
+    previous = sec.get("quality") or {}
+    if previous.get("reason") == "rate_limit" and previous["retry_at"] > time.time():
+        raise HTTPException(429, "Review paused until the reviewer quota resets.",
+                            headers={"Retry-After": str(int(previous["retry_at"] - time.time()) + 1)})
     improved = None
     if sec.get("kept_original") and (len(sec["original"].split()) > 1500 or len(sec["original"]) > 9000):
         raise HTTPException(422, "This section is too long to retry as one passage. Split it into shorter sections.")

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import time
 from collections.abc import AsyncIterator
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -14,6 +17,7 @@ from app.services.llm.base import (
     LLMProvider,
     LLMRequest,
     LLMResponse,
+    ProviderRateLimit,
     StreamResult,
     Tier,
     Usage,
@@ -29,7 +33,33 @@ def _tier_models(csv: str) -> dict[Tier, str]:
     return dict(zip(_TIERS, parts, strict=False))
 
 
+def _cooldown(resp: httpx.Response) -> int | None:
+    """Groq includes reset durations such as 1m2.5s on the last successful request."""
+    headers = resp.headers
+    if resp.status_code == 429 and (retry := headers.get("retry-after")):
+        try:
+            seconds = float(retry) if re.fullmatch(r"\d+(?:\.\d+)?", retry) else (
+                parsedate_to_datetime(retry).timestamp() - time.time())
+            return max(1, math.ceil(seconds))
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass  # Fall through to the provider-specific reset headers.
+    waits = []
+    for kind in ("requests", "tokens"):
+        if headers.get(f"x-ratelimit-remaining-{kind}") != "0":
+            continue
+        reset = headers.get(f"x-ratelimit-reset-{kind}", "")
+        if not re.fullmatch(r"(?:\d{1,8}(?:\.\d+)?(?:ms|s|m|h|d))+", reset):
+            waits.append(60)
+            continue
+        scale = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400}
+        duration = sum(float(n) * scale[u] for n, u in re.findall(r"([\d.]+)(ms|s|m|h|d)", reset))
+        waits.append(max(1, math.ceil(duration)))
+    return max(waits) if waits else None
+
+
 def _raise_for(resp: httpx.Response, provider: str) -> None:
+    if resp.status_code == 429:
+        raise ProviderRateLimit(_cooldown(resp) or 60)
     if resp.status_code >= 400:
         retryable = resp.status_code in (408, 409, 429) or resp.status_code >= 500
         raise LLMError(f"{provider} HTTP {resp.status_code}: {resp.text[:300]}", retryable=retryable)
@@ -171,6 +201,7 @@ class OpenAICompatibleProvider(LLMProvider):
         return LLMResponse(
             text=data["choices"][0]["message"].get("content") or "",
             provider=self.name, model=model,
+            retry_after=_cooldown(r),
             usage=Usage(u.get("prompt_tokens", 0), u.get("completion_tokens", 0)),
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.services.llm.base import LLMError, LLMProvider, LLMRequest, LLMResponse, StreamResult, Tier
+from app.services.llm.base import LLMError, LLMProvider, LLMRequest, LLMResponse, ProviderRateLimit, StreamResult, Tier
 from app.services.llm.providers import OpenAICompatibleProvider, build_providers
 
 log = get_logger(__name__)
@@ -24,6 +24,8 @@ async def editorial_call(provider: LLMProvider, req: LLMRequest, model: str) -> 
         return await asyncio.wait_for(provider.complete(req, model), timeout=settings.llm_timeout)
     except TimeoutError as exc:
         raise LLMError("Editorial provider timeout") from exc
+    except ProviderRateLimit:
+        raise
     except LLMError as exc:
         raise LLMError("Editorial provider request failed", retryable=exc.retryable) from None
     except (KeyError, IndexError, TypeError, ValueError) as exc:

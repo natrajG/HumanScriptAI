@@ -15,6 +15,33 @@ class Groq(Paid):
     name = "groq"
 
 
+@pytest.mark.parametrize(("status", "headers", "seconds"), [
+    (200, {"x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "24h0m0s"}, 86400),
+    (200, {"x-ratelimit-remaining-requests": "1", "x-ratelimit-reset-requests": "24h0m0s"}, None),
+    (429, {"retry-after": "2.5"}, 3),
+    (429, {"retry-after": "unknown", "x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "1m2s"}, 62),
+    (429, {}, 60),
+])
+async def test_review_quota_headers_survive_editorial_gateway(status, headers, seconds):
+    import httpx
+    import respx
+
+    from app.services.llm.base import ProviderRateLimit
+    from app.services.llm.providers import OpenAICompatibleProvider
+    from app.services.llm.router import editorial_call
+
+    provider = OpenAICompatibleProvider("groq", "https://example.org", "test", {"standard": "review"})
+    with respx.mock() as mock:
+        mock.post("https://example.org/chat/completions").mock(return_value=httpx.Response(
+            status, headers=headers, json={"choices": [{"message": {"content": "{}"}}]}))
+        if status == 429:
+            with pytest.raises(ProviderRateLimit) as exc:
+                await editorial_call(provider, req(), "review")
+            assert exc.value.retry_after == seconds
+        else:
+            assert (await editorial_call(provider, req(), "review")).retry_after == seconds
+
+
 async def test_rate_limit_retries_same_writer_before_fallback(monkeypatch):
     import asyncio
 

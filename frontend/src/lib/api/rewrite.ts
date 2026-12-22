@@ -12,6 +12,7 @@ export type QualityScores = Record<"clarity" | "flow" | "meaning_preserved" | "c
 
 export interface QualityReviewer {
   provider: string;
+  same_provider_fallback?: boolean;
   model?: string;
   score?: number;
   verdict?: "pass" | "needs_improvement";
@@ -22,6 +23,10 @@ export interface QualityReviewer {
 
 export interface SectionQuality {
   status: "ok" | "unavailable" | "disabled" | "stale" | "retained";
+  reason?: string;
+  retry_at?: number;
+  completed_windows?: unknown[];
+  total_windows?: number;
   score?: number;
   scores?: QualityScores;
   passed?: boolean;

@@ -42,6 +42,7 @@ class LLMResponse:
     usage: Usage = field(default_factory=Usage)
     latency_ms: int = 0
     cost_usd: float = 0.0
+    retry_after: int | None = None
 
     def json(self) -> dict | list:
         return parse_json_loose(self.text)
@@ -51,6 +52,12 @@ class LLMError(RuntimeError):
     def __init__(self, message: str, *, retryable: bool = True):
         super().__init__(message)
         self.retryable = retryable
+
+
+class ProviderRateLimit(LLMError):
+    def __init__(self, seconds: int):
+        super().__init__("Provider request limit reached", retryable=True)
+        self.retry_after = seconds
 
 
 class StreamResult:

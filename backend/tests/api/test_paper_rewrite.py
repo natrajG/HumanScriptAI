@@ -158,6 +158,7 @@ async def test_review_coverage_and_fallback(client, auth, monkeypatch, failure):
     monkeypatch.setattr(conftest, "fake_json", review)
     if failure == "self":
         monkeypatch.setattr(get_router().providers["groq"], "model_for", lambda tier: "vendor/fake-standard")
+        monkeypatch.setattr(get_router().providers["openai"], "model_for", lambda tier: "fake-standard")
     if failure == "swap":
         monkeypatch.setattr(conftest, "fake_text", lambda req: "Group B gained 5 mg [1]. Group A gained 3 mg [2].")
     source = "Group A gained 5 mg [1]. Group B gained 3 mg [2]."
@@ -900,6 +901,7 @@ async def test_rewrite_job_end_to_end(client, paper_drafts):
 async def test_review_never_falls_back_to_writer(client, fake_llm, monkeypatch, invalid_review):
     from app.services.llm.router import get_router
 
+    monkeypatch.setattr(fake_llm, "model_for", lambda tier: "fake-standard")
     groq = conftest.FakeProvider()
     groq.name, groq.is_local = "groq", False
     monkeypatch.setattr(groq, "model_for", lambda tier: "independent-review")
@@ -926,6 +928,77 @@ async def test_review_never_falls_back_to_writer(client, fake_llm, monkeypatch, 
     assert all(r.max_tokens == 1800 for r in [*fake_llm.calls, *groq.calls] if r.json_mode)
     assert not job["sections"][0]["quality"].get("passed")
     assert job["coverage"]["unavailable"] == int(invalid_review)
+
+
+@pytest.mark.parametrize("missing", [True, False])
+async def test_openai_heavy_reviews_when_groq_unavailable(client, auth, fake_llm, monkeypatch, missing, db):
+    from sqlalchemy import select
+
+    from app.models import AIGenerationLog, Subscription
+    from app.services.llm.base import ProviderRateLimit
+    from app.services.llm.router import PRICING, get_router
+
+    providers = get_router().providers
+    attempts = []
+
+    async def limited(req, model):
+        attempts.append(model)
+        raise ProviderRateLimit(3600)
+
+    if missing:
+        monkeypatch.delitem(providers, "groq")
+    else:
+        monkeypatch.setattr(providers["groq"], "complete", limited)
+    monkeypatch.setitem(PRICING, "fake-heavy", (2, 4))
+    url = "/api/v1/rewrite/jobs"
+    for _ in range(2):
+        created = await client.post(url, headers=auth, data={"text": "The lecture was very brief.", "mode": "light"})
+        job = (await client.get(url + "/" + created.json()["id"], headers=auth)).json()
+        assert job["quality"]["models"] == ["openai:fake-heavy"]
+        assert job["sections"][0]["quality"]["reviewers"][-1]["same_provider_fallback"]
+        assert job["coverage"]["assessed"] == 1 and job["sections"][0]["assessment"]["independent_review"]
+    assert len(attempts) == (0 if missing else 1)
+    assert [r.tier for r in fake_llm.calls if r.json_mode] == ["heavy", "heavy"]
+    logs = (await db.scalars(select(AIGenerationLog).where(AIGenerationLog.model == "fake-heavy"))).all()
+    assert len(logs) == 2 and all(entry.cost_usd == pytest.approx(0.0004) for entry in logs)
+    assert (await db.scalar(select(Subscription))).paid_tokens_used == 600
+
+
+async def test_pause_and_resume_only_missing_review_windows(client, auth, fake_llm, monkeypatch):
+    from app.services import paper_rewrite as pr
+    from app.services.llm.router import get_router
+
+    # An alias of the heavy writer must not approve its own draft.
+    monkeypatch.setattr(fake_llm, "model_for", lambda tier: "vendor/writer-2026-01-01" if tier == "heavy" else "writer")
+    groq = get_router().providers["groq"]
+    original = groq.complete
+    windows = []
+
+    async def last_request(req, model):
+        response = await original(req, model)
+        windows.append(req)
+        if len(windows) == 1:
+            response.retry_after = 3600
+        return response
+
+    monkeypatch.setattr(groq, "complete", last_request)
+    url = "/api/v1/rewrite/jobs"
+    source = "We measured a very small change in the signal. " * 300 + "Final measurement: 23 Hz [3]."
+    uid = (await client.post(url, headers=auth, data={"text": source, "mode": "light"})).json()["id"]
+    link = f"{url}/{uid}/sections/0/validate"
+    job = await pr.load_job(uid)
+    q = job["sections"][0]["quality"]
+    assert q["reason"] == "rate_limit" and len(q["completed_windows"]) == len(windows) == 1
+    blocked = await client.post(link, headers=auth)
+    assert blocked.status_code == 429 and int(blocked.headers["retry-after"]) > 0
+    await pr.get_redis().delete("rewrite:review_limit:groq:independent-review")
+    q["retry_at"] = 0
+    await pr.save_job(job)
+    resumed = (await client.post(link, headers=auth)).json()
+    assert resumed["coverage"]["assessed"] == 1
+    assert len(windows) == job["progress"]["total"] == q["total_windows"]
+    assert len(fake_llm.calls) == len(windows) * 2
+    assert "23 Hz [3]" in windows[-1].messages[-1].content
 
 
 async def test_recheck_improves_section_using_prior_feedback(client, fake_llm, paper_drafts):

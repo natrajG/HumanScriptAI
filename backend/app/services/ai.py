@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging import get_logger
 from app.core.metrics import LLM_CALLS, LLM_LATENCY, LLM_TOKENS
 from app.models import AIGenerationLog, Subscription
-from app.services.llm.base import LLMError, LLMRequest, LLMResponse, Message, StreamResult
+from app.services.llm.base import LLMError, LLMRequest, LLMResponse, Message, ProviderRateLimit, StreamResult
 from app.services.llm.router import estimate_cost, get_router
 
 log = get_logger(__name__)
@@ -119,17 +119,30 @@ async def complete_json_with_provider(
         messages=[Message("system", system), Message("user", user)],
         tier=tier, json_mode=True, max_tokens=max_tokens, temperature=temperature, task=ctx.task,
     )
+    if editorial:
+        from app.core.config import settings
+        from app.services.cache import get_redis
+        from app.services.llm.router import editorial_call
+
+        if provider_name not in router.rewrite_providers(tier, allow_paid, review=True):
+            raise LLMError("Reviewer is not eligible", retryable=False)
+        if tier == "standard" and provider_name != settings.llm_provider and settings.llm_validation_model:
+            model = settings.llm_validation_model
+        redis = get_redis()
+        key = f"rewrite:review_limit:{provider_name}:{model}"
+        remaining = await redis.ttl(key)
+        if remaining > 0:
+            raise ProviderRateLimit(remaining)
     t0 = time.perf_counter()
     try:
         if editorial:
-            from app.core.config import settings
-            from app.services.llm.router import editorial_call
-
-            if provider_name not in router.rewrite_providers(tier, allow_paid, review=True):
-                raise LLMError("Reviewer is not eligible", retryable=False)
-            if provider_name != settings.llm_provider and settings.llm_validation_model:
-                model = settings.llm_validation_model
-            resp = await editorial_call(provider, req, model)
+            try:
+                resp = await editorial_call(provider, req, model)
+            except ProviderRateLimit as exc:
+                await redis.set(key, "1", ex=exc.retry_after)
+                raise
+            if resp.retry_after:
+                await redis.set(key, "1", ex=resp.retry_after)
         else:
             resp = await provider.complete(req, model)
         if req.json_mode:

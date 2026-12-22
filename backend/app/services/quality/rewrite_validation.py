@@ -1,13 +1,16 @@
-"""Editorial review restricted to a provider and model distinct from the writers."""
+"""Independent model review, preferring a different provider from the writer."""
 
 from __future__ import annotations
 
+import re
+import time
 import uuid
 from statistics import mean
 
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.services import editorial
+from app.services.llm.base import ProviderRateLimit, Tier
 from app.services.llm.router import get_router
 from app.services.quality.metrics import analyze_text
 from app.services.rewrite_styles import STYLE_REVIEW, STYLE_TARGETS, WritingStyle
@@ -43,12 +46,18 @@ REVIEWER_SYSTEM = (
 )
 
 
+def _model_family(model: str) -> str:
+    return re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model.strip().lower().split("/")[-1])
+
+
 def _independent(name: str, model: str, writers: list[str]) -> bool:
     if not writers or not name or not model:
         return False
     for writer in writers:
         provider, _, writer_model = writer.partition(":")
-        if not writer_model or provider == name or writer_model.split("/")[-1].lower() == model.split("/")[-1].lower():
+        if not provider or not writer_model or _model_family(writer_model) == _model_family(model):
+            return False
+        if provider == name and name != "openai":
             return False
     return True
 
@@ -71,6 +80,12 @@ def independent_review(review: dict, writers: list[str]) -> bool:
                     for k in (*SCORE_KEYS, *EXTRA_SCORES)))
 
 
+def reviewer_tier(name: str, writers: list[str]) -> Tier:
+    if name == "openai" and any(w.startswith("openai:") for w in writers):
+        return "heavy"
+    return "standard"
+
+
 def reviewer_providers(paid_allowed: bool, writers: list[str]) -> list[str]:
     if not settings.multi_model_validation_enabled or not writers:
         return []
@@ -78,12 +93,13 @@ def reviewer_providers(paid_allowed: bool, writers: list[str]) -> list[str]:
     providers = []
     for name in router.rewrite_providers("standard", paid_allowed, review=True):
         provider = router.editorial_provider(name)
-        model = provider.model_for("standard") if provider else None
-        if name != settings.llm_provider and settings.llm_validation_model:
+        tier = reviewer_tier(name, writers)
+        model = provider.model_for(tier) if provider else None
+        if tier == "standard" and name != settings.llm_provider and settings.llm_validation_model:
             model = settings.llm_validation_model
         if model and _independent(name, model, writers):
             providers.append(name)
-    return providers
+    return sorted(providers, key=lambda name: reviewer_tier(name, writers) == "heavy")
 
 
 def _clamp(v) -> int:
@@ -123,8 +139,10 @@ async def review_section(sessionmaker, user_id: uuid.UUID, heading: str, origina
             ctx = AIContext(user_id=user_id, project_id=None, agent="academic_quality_reviewer",
                             task=f"rewrite_validation_{name}", contribution_type="reviewed", allow_paid=True)
             try:
-                data, entry = await complete_json_with_provider(db, ctx, system, user, provider_name=name,
-                                                                max_tokens=1800, temperature=0.1)
+                data, entry = await complete_json_with_provider(
+                    db, ctx, system, user, provider_name=name, tier=reviewer_tier(name, writers),
+                    max_tokens=1800, temperature=0.1,
+                )
                 await db.commit()
                 if not _independent(name, entry.model, writers):
                     return {"provider": name, "error": "Independent reviewer unavailable"}
@@ -137,12 +155,16 @@ async def review_section(sessionmaker, user_id: uuid.UUID, heading: str, origina
                     return {"provider": name, "error": "Missing or invalid editorial scores"}
                 return {
                     "provider": name, "model": entry.model, "score": _clamp(data.get("score_overall")),
+                    "same_provider_fallback": reviewer_tier(name, writers) == "heavy",
                     "scores": {k: _clamp(scores[k]) for k in (*SCORE_KEYS, *EXTRA_SCORES)
                                if type(scores.get(k)) in (int, float) and 0 <= scores[k] <= 100},
                     "verdict": "pass" if data.get("verdict") == "pass" else "needs_improvement",
                     "issues": [str(x)[:240] for x in (data.get("issues") or [])[:3] if x],
                     "suggestions": [str(x)[:240] for x in (data.get("suggestions") or [])[:3] if x],
                 }
+            except ProviderRateLimit as exc:
+                return {"provider": name, "error": "Review paused: provider quota reached",
+                        "retry_at": time.time() + exc.retry_after}
             except Exception as e:  # noqa: BLE001
                 log.warning("rewrite_validation_failed", provider=name, error=type(e).__name__)
                 return {"provider": name, "error": "Reviewer unavailable"}
@@ -157,6 +179,9 @@ async def review_section(sessionmaker, user_id: uuid.UUID, heading: str, origina
             break
     ok = [r for r in results if "error" not in r]
     if not ok:
+        pauses = [r["retry_at"] for r in results if "retry_at" in r]
+        if pauses:
+            return {"status": "unavailable", "reason": "rate_limit", "retry_at": min(pauses), "reviewers": results}
         return {"status": "unavailable", "reviewers": results}
     avg = int(round(mean(r["score"] for r in ok)))
     pass_votes = sum(r["verdict"] == "pass" for r in ok)
@@ -181,13 +206,21 @@ async def review_aligned(sessionmaker, job: dict, section: dict, providers: list
         chunks = section["chunks"]
         if draft == "\n\n".join(c["rewritten"] or c["original"] for c in chunks):
             pairs = [(c["original"], c["rewritten"] or c["original"]) for c in chunks]
+    writers = section_writers(section, job)
+    previous = section.get("quality") or {}
     reviews = []
-    for before, after in pairs:
+    if previous.get("reason") == "rate_limit" and len(pairs) > 1:
+        cached = previous.get("completed_windows", [])
+        if len(cached) < len(pairs) and all(independent_review(r, writers) for r in cached):
+            reviews = list(cached)
+    for before, after in pairs[len(reviews):]:
         review = await review_section(sessionmaker, uuid.UUID(job["user_id"]), section["heading"], before, after,
-                                      providers, writers=section_writers(section, job), title=job["title"],
+                                      providers, writers=writers, title=job["title"],
                                       context=context, style=job.get("style", "normal"),
                                       mode=job["mode"], profile=job.get("analysis", {}).get("profile", "professional"))
         if review["status"] != "ok":
+            if review.get("reason") == "rate_limit":
+                review.update(completed_windows=reviews, total_windows=len(pairs))
             return review
         reviews.append(review)
     if len(reviews) == 1:

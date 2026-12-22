@@ -294,7 +294,10 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
     ) : null;
   }
   if (q.status !== "ok") {
-    const msg = q.status === "retained" ? "Not scored: this section still contains original wording."
+    const paused = q.reason === "rate_limit" && q.retry_at;
+    const msg = paused ? `Reviewer quota reached. Resume after ${new Date(paused * 1000).toLocaleString()}. ` +
+        `${q.completed_windows?.length ?? 0}/${q.total_windows ?? 1} review windows saved.`
+      : q.status === "retained" ? "Not scored: this section still contains original wording."
       : q.status === "stale" ? "You edited this section. Re-run the quality check on your version."
       : q.status === "disabled" ? "Quality check is turned off." : "Quality check could not run (reviewer models unavailable).";
     return (
@@ -302,7 +305,7 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
         <ShieldCheck className="h-3.5 w-3.5" /> <span className="mr-auto">{msg}</span>
         {q.status !== "disabled" && job.status === "done" && (
           <Button size="sm" variant="outline" onClick={recheck} loading={checking}>
-            {q.status === "retained" ? "Retry rewrite" : "Re-check"}
+            {paused ? "Resume review" : q.status === "retained" ? "Retry rewrite" : "Re-check"}
           </Button>
         )}
       </div>
@@ -326,6 +329,7 @@ function QualityPanel({ job, section }: { job: RewriteJob; section: RewriteSecti
         <span className="text-xs text-muted-foreground">
           {label} · {q.pass_votes}/{ok.length} reviews approved ·{" "}
           {ok.map((r) => r.model ?? r.provider).join(", ")}
+          {ok.some(r => r.same_provider_fallback) && " · OpenAI fallback (different model, same provider)"}
         </span>
         <span className="ml-auto text-xs text-primary">Details</span>
       </summary>
