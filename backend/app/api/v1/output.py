@@ -231,7 +231,11 @@ async def billing_verify_razorpay_payment(body: RazorpayVerifyIn, request: Reque
     sub.plan = plan.plan_key
     sub.status = "active"
     sub.trial_ends_at = None
-    sub.monthly_token_quota = max(settings.default_monthly_token_quota, plan.monthly_word_limit * 10)
+    sub.monthly_token_quota = (
+        plan.monthly_word_limit * 10
+        if (plan.plan_key != "free" and plan.monthly_word_limit > 0)
+        else settings.default_monthly_token_quota
+    )
     sub.period_start = datetime.now(UTC)
     payment.subscription_id = sub.id
     payment.provider_payment_id = body.razorpay_payment_id
@@ -461,7 +465,12 @@ async def admin_grant_subscription(
         if (body.status == "trialing" and body.trial_days)
         else None
     )
-    sub.monthly_token_quota = max(settings.default_monthly_token_quota, plan.monthly_word_limit * 10)
+    if sub.status == "trialing":
+        sub.monthly_token_quota = max(settings.free_trial_monthly_quota, plan.monthly_word_limit * 10)
+    elif plan.plan_key != "free" and plan.monthly_word_limit > 0:
+        sub.monthly_token_quota = plan.monthly_word_limit * 10
+    else:
+        sub.monthly_token_quota = settings.default_monthly_token_quota
     await audit(db, request, admin.id, "admin.subscription_grant", "user", str(target.id),
                 email=target.email, plan=plan.plan_key, status=body.status)
     await db.commit()

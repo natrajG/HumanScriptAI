@@ -9,11 +9,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
+from app.core.db import get_db
 from app.core.deps import ai_rate_limit, current_user
-from app.models import User
+from app.models import PricingPlan, Subscription, User
 from app.services import paper_rewrite as pr
 from app.services.ai import AIContext, _paid_allowed
 from app.services.dispatch import get_dispatcher
@@ -38,7 +41,8 @@ async def create_job(file: UploadFile | None = File(None), text: str | None = Fo
                      mode: Literal["full", "light", "standard"] = Form("full"),
                      profile: Profile = Form("auto"), language: Language = Form("auto"),
                      style: WritingStyle = Form("normal"),
-                     user: User = Depends(ai_rate_limit)):
+                     user: User = Depends(ai_rate_limit),
+                     db: AsyncSession = Depends(get_db)):
     limit = min(settings.max_upload_mb, 40) * 1024 * 1024
     if bool(file) == bool(text and text.strip()):
         raise HTTPException(422, "Provide either one document or non-empty pasted text")
@@ -55,8 +59,16 @@ async def create_job(file: UploadFile | None = File(None), text: str | None = Fo
     if not any(p.text.strip() for p in pages):
         raise HTTPException(400, "No extractable text found (scanned PDFs are not supported yet)")
     words = sum(len(p.text.split()) for p in pages)
-    if words > pr.MAX_WORDS:
-        raise HTTPException(413, f"Paper is {words} words; the limit is {pr.MAX_WORDS} words per rewrite")
+    effective_max_words = pr.MAX_WORDS
+    priority = "high"
+    sub = await db.scalar(select(Subscription).where(Subscription.user_id == user.id))
+    if sub is not None and sub.status == "active" and sub.plan != "free":
+        plan = await db.scalar(select(PricingPlan).where(PricingPlan.plan_key == sub.plan))
+        if plan is not None and plan.per_input_word_limit > 0:
+            effective_max_words = min(pr.MAX_WORDS, plan.per_input_word_limit)
+        priority = "high" if sub.plan in ("pro", "advanced") else "normal"
+    if words > effective_max_words:
+        raise HTTPException(413, f"Paper is {words} words; the limit is {effective_max_words} words per rewrite")
     try:
         if ctype == DOCX_TYPE:
             layout = await run_in_threadpool(word_layout, data)
@@ -72,7 +84,7 @@ async def create_job(file: UploadFile | None = File(None), text: str | None = Fo
         raise HTTPException(422, "An unbroken sentence or expression is too long to edit safely. Split it first.")
     job.update(profile=profile, language=language, stage="queued", prompt_version=PROMPT_VERSION)
     await pr.save_job(job)
-    await get_dispatcher().rewrite(job["id"])
+    await get_dispatcher().rewrite(job["id"], priority=priority)
     return pr.public_job(job)
 
 

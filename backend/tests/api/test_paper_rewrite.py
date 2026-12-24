@@ -105,7 +105,7 @@ async def test_interruption_resume_parallel_jobs_and_charges(client, auth, sessi
     from app.services.dispatch import get_dispatcher
     from app.services.llm.router import PRICING
 
-    async def defer(job_id):
+    async def defer(job_id, priority="high"):
         return None
 
     monkeypatch.setattr(get_dispatcher(), "rewrite", defer)
@@ -219,7 +219,7 @@ async def test_redis_checkpoint_outage_and_export_recovery(client, auth, session
     from app.services import paper_rewrite as pr
     from app.services.dispatch import get_dispatcher
 
-    async def defer(job_id):
+    async def defer(job_id, priority="high"):
         return None
 
     monkeypatch.setattr(get_dispatcher(), "rewrite", defer)
@@ -270,7 +270,7 @@ async def test_long_review_and_duplicate_delivery(client, sessionmaker, fake_llm
     from app.services import paper_rewrite as pr
     from app.services.dispatch import get_dispatcher
 
-    async def defer(job_id):
+    async def defer(job_id, priority="high"):
         return None
 
     monkeypatch.setattr(get_dispatcher(), "rewrite", defer)
@@ -286,6 +286,63 @@ async def test_long_review_and_duplicate_delivery(client, sessionmaker, fake_llm
     assert len(fake_llm.calls) == 2 * len(reviews)
     assert "23 Hz [3]" in reviews[-1].messages[-1].content
     assert job["sections"][0]["quality"]["windows"] == len(reviews)
+
+
+async def test_plan_limits_quotas_and_priority(client, db, monkeypatch):
+    from sqlalchemy import select
+
+    from app.api.v1.output import ensure_pricing_seeded
+    from app.core.security import hash_password
+    from app.models import Subscription, User
+    from app.services.dispatch import get_dispatcher
+
+    await ensure_pricing_seeded(db)
+    admin = User(email="admin-plans@example.com", password_hash=hash_password("AdminPass123!"),
+                 full_name="Admin", role="admin")
+    basic_user = User(email="basic-plan@example.com", password_hash=hash_password("BasicPass123!"),
+                      full_name="Basic", role="researcher")
+    pro_user = User(email="pro-plan@example.com", password_hash=hash_password("ProPass123!"),
+                    full_name="Pro", role="researcher")
+    db.add_all([admin, basic_user, pro_user])
+    await db.commit()
+    basic_id, pro_id = basic_user.id, pro_user.id
+
+    async def login_header(email: str, password: str) -> dict[str, str]:
+        resp = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
+        return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+    admin_h = await login_header("admin-plans@example.com", "AdminPass123!")
+    basic_h = await login_header("basic-plan@example.com", "BasicPass123!")
+    pro_h = await login_header("pro-plan@example.com", "ProPass123!")
+
+    grant_url = "/api/v1/admin/subscriptions/grant"
+    r1 = await client.post(grant_url, headers=admin_h,
+                           json={"email": "basic-plan@example.com", "plan_key": "basic", "status": "active"})
+    r2 = await client.post(grant_url, headers=admin_h,
+                           json={"email": "pro-plan@example.com", "plan_key": "pro", "status": "active"})
+    assert r1.status_code == 200 and r2.status_code == 200
+
+    db.expire_all()
+    basic_sub = await db.scalar(select(Subscription).where(Subscription.user_id == basic_id))
+    pro_sub = await db.scalar(select(Subscription).where(Subscription.user_id == pro_id))
+    assert basic_sub.monthly_token_quota == 150_000
+    assert pro_sub.monthly_token_quota == 500_000
+
+    priorities = []
+
+    async def capture_rewrite(job_id, priority="high"):
+        priorities.append(priority)
+
+    monkeypatch.setattr(get_dispatcher(), "rewrite", capture_rewrite)
+
+    over_basic = "Sample word. " * 900  # 1800 words > 1500 basic limit
+    assert (await client.post("/api/v1/rewrite/jobs", headers=basic_h,
+                              data={"text": over_basic, "mode": "light"})).status_code == 413
+    assert (await client.post("/api/v1/rewrite/jobs", headers=pro_h,
+                              data={"text": over_basic, "mode": "light"})).status_code == 201
+    assert (await client.post("/api/v1/rewrite/jobs", headers=basic_h,
+                              data={"text": "Short sample sentence.", "mode": "light"})).status_code == 201
+    assert priorities == ["high", "normal"]
 
 
 @pytest.fixture(autouse=True)

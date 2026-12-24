@@ -24,10 +24,10 @@ class Dispatcher:
 
         export_task.apply_async(args=[str(export_id)], priority=PRIORITY["high"])
 
-    async def rewrite(self, job_id: str) -> None:
+    async def rewrite(self, job_id: str, priority: str = "high") -> None:
         from app.workers.celery_app import paper_rewrite_task
 
-        paper_rewrite_task.apply_async(args=[job_id], priority=PRIORITY["high"])
+        paper_rewrite_task.apply_async(args=[job_id], priority=PRIORITY[priority])
 
     async def assessment(self, job_id: uuid.UUID) -> None:
         from app.workers.celery_app import assessment_task
@@ -50,7 +50,7 @@ class InlineDispatcher(Dispatcher):
     async def export(self, export_id):
         await self.runner("export", export_id)
 
-    async def rewrite(self, job_id):
+    async def rewrite(self, job_id, priority="high"):
         await self.runner("rewrite", job_id)
 
     async def assessment(self, job_id):
