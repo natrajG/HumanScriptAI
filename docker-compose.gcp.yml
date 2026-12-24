@@ -1,0 +1,34 @@
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a production database password}
+  minio:
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?set a production storage access key}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set a production storage secret}
+  api:
+    environment: &production
+      ENVIRONMENT: production
+      APP_BASE_URL: https://humanscriptai.interviewassistant.in
+      CORS_ORIGINS: '["https://humanscriptai.interviewassistant.in"]'
+      GOOGLE_OAUTH_REDIRECT_URI: https://humanscriptai.interviewassistant.in/api/v1/auth/google/callback
+  worker:
+    environment: *production
+  nginx:
+    ports: !override
+      - "127.0.0.1:8580:80"
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on: [nginx]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/gcp/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

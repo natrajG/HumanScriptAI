@@ -1,0 +1,12 @@
+humanscriptai.interviewassistant.in {
+	encode gzip zstd
+	request_body {
+		max_size 45MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+	reverse_proxy nginx:80
+}

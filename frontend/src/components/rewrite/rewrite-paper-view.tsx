@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
-import { errorMessage } from "@/lib/api-client";
+import { ApiError, errorMessage } from "@/lib/api-client";
 import {
   rewriteApi, type QualityScores, type RewriteFormat, type RewriteJob, type RewriteSection, type SectionQuality,
   profiles, stages, type Intensity, type Language, type Profile, type WritingStyle,
@@ -560,6 +560,15 @@ function JobView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
     },
   });
   const job = q.data;
+  const router = useRouter();
+  // The saved job may have expired or belong to a previous server.
+  const missing = q.error instanceof ApiError && q.error.status === 404;
+  React.useEffect(() => {
+    if (!missing) return;
+    window.localStorage.removeItem(LAST_JOB_KEY);
+    toast.info("That rewrite is no longer available. Please upload your document again.", { id: "rewrite-missing" });
+    router.replace("/rewrite?new=1");
+  }, [missing, router]);
   if (q.isError) {
     return (
       <Card><CardContent className="flex items-center gap-3 py-6">

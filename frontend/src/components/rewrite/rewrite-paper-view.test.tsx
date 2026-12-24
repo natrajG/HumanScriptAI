@@ -1,7 +1,31 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api-client";
 import { rewriteApi } from "@/lib/api/rewrite";
-import { Changes, UploadStep } from "./rewrite-paper-view";
+import { Changes, RewritePaperView, UploadStep } from "./rewrite-paper-view";
+
+const navigation = vi.hoisted(() => ({
+  router: { push: vi.fn(), replace: vi.fn() },
+  params: new URLSearchParams("job=gone"),
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => navigation.router,
+  useSearchParams: () => navigation.params,
+}));
+
+it("forgets a saved job the server no longer has", async () => {
+  window.localStorage.setItem("hsai-last-rewrite-job", "gone");
+  const get = vi.spyOn(rewriteApi, "get").mockRejectedValue(new ApiError(404, "Rewrite job not found"));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <RewritePaperView />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(navigation.router.replace).toHaveBeenCalledWith("/rewrite?new=1"));
+  expect(window.localStorage.getItem("hsai-last-rewrite-job")).toBeNull();
+  get.mockRestore();
+});
 
 it("submits pasted text with independent profile, language, style and intensity controls", async () => {
   const submit = vi.spyOn(rewriteApi, "create").mockRejectedValueOnce(new Error("Unavailable"));
