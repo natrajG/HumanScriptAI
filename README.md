@@ -108,7 +108,7 @@ cd frontend && npm install && NEXT_PUBLIC_API_URL=http://localhost:8010/api/v1 n
 
 ## Configuration
 
-See `.env.example` (compose) and `backend/app/core/config.py` (all settings). Key variables:
+Start with the [step-by-step API key and production setup guide](docs/API_KEYS.md). See `.env.example` (Compose) and `backend/app/core/config.py` (all settings). Key variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -124,7 +124,7 @@ See `.env.example` (compose) and `backend/app/core/config.py` (all settings). Ke
 | `CONTACT_EMAIL` | — | polite-pool identification for Crossref/OpenAlex |
 | `SEMANTIC_SCHOLAR_API_KEY` | empty | higher Semantic Scholar rate limits |
 
-API keys exist only on the server. The browser never receives them.
+Keep secrets on the server. Public identifiers such as the Razorpay checkout key ID and Google OAuth client ID are not secrets.
 
 ## Testing
 
