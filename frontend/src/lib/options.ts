@@ -4,6 +4,7 @@ import type {
 } from "@/lib/types";
 
 export const PAPER_TYPES: Option<PaperType>[] = [
+  { value: "thesis", label: "Full thesis / dissertation" },
   { value: "conference", label: "Conference paper" },
   { value: "journal", label: "Journal article" },
   { value: "workshop", label: "Workshop paper" },
@@ -17,7 +18,7 @@ export const CITATION_STYLES: Option<CitationStyle>[] = [
   { value: "springer", label: "Springer (LNCS)" },
   { value: "elsevier", label: "Elsevier" },
 ];
-export const TEMPLATE_KEYS: TemplateKey[] = ["ieee", "acm", "springer", "elsevier", "apa"];
+export const TEMPLATE_KEYS: TemplateKey[] = ["general", "thesis", "ieee", "acm", "springer", "elsevier", "apa"];
 export const AUTHOR_ROLES: Option<ProjectRole>[] = [
   { value: "editor", label: "Editor — can write" },
   { value: "reviewer", label: "Reviewer — can comment" },

@@ -20,11 +20,13 @@ import { ExternalLinks } from "@/components/literature/external-links";
 
 const STATUS_FILTERS = ["all", "verified", "unverified", "mismatch", "suspicious", "not_found"] as const;
 
-export function ReferencesTable({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
+export function ReferencesTable({ projectId, canEdit, initialQuery = "" }: {
+  projectId: string; canEdit: boolean; initialQuery?: string;
+}) {
   const { data, isLoading, error, refetch } = useReferences(projectId);
   const m = useReferenceMutations(projectId);
   const [filter, setFilter] = useState<(typeof STATUS_FILTERS)[number]>("all");
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(initialQuery);
   const [toDelete, setToDelete] = useState<{ ref: ReferenceOut; force: boolean } | null>(null);
   const [verifying, setVerifying] = useState<string | null>(null);
 

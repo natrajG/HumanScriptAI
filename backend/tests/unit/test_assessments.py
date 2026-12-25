@@ -8,6 +8,7 @@ from app.schemas.assessment import AssessmentIn, RubricIn
 from app.services.assessment.indicators import ExperimentalIndicator, extract_features
 from app.services.assessment.quality import DEFAULT_RUBRIC, assess_quality
 from app.services.assessment.segments import eligible_segments, segment_pages
+from app.services.assessment.similarity import compare
 from app.services.documents import DOCX_TYPE, InvalidDocument, PageText, extract_pages, validate_upload
 
 PROSE = (
@@ -15,6 +16,30 @@ PROSE = (
     "The smaller sample limits generalization, and the observed pattern needs replication. "
     "Each condition used identical parameters to isolate the effect under study. "
 )
+
+
+def test_local_overlap_is_a_union_with_exact_page_and_unicode_locations():
+    text = "😀 One two three four five six seven eight nine ten eleven twelve."
+    _, segments, _ = segment_pages([PageText(1, text)])
+    a = [PageText(2, "ONE, two three four five six seven eight nine.")]
+    b = [PageText(3, "five six seven eight nine ten eleven twelve")]
+    report = compare(text, segments, [({"id": "a"}, a), ({"id": "b"}, b)])
+    assert report["eligible_words"] == report["matched_words"] == 12
+    assert report["percent"] == 100
+    assert [s["matched_words"] for s in report["sources"]] == [9, 8]
+    match = report["sources"][1]["matches"][0]
+    assert match["source_page"] == 3 and text[match["start"]:match["end"]] == b[0].text
+    split = [PageText(1, "one two three four"), PageText(2, "five six seven eight")]
+    assert compare(text, segments, [({}, split)])["percent"] is None
+    assert compare(text, [], [({}, a)])["percent"] is None
+    assert compare(text, segments, [])["percent"] is None
+    assert compare(text, segments, [({}, [PageText(1, "other " * 10)])])["percent"] == 0
+
+
+def test_custom_bibliography_does_not_swallow_the_next_manuscript_section():
+    pages = [PageText(1, "## Works cited\n\n" + PROSE), PageText(2, "## Supporting material\n\n" + PROSE)]
+    _, segments, _ = segment_pages(pages, manuscript_roles={1: "references", 2: "thesis_appendices"})
+    assert [s["kind"] for s in segments] == ["heading", "reference", "heading", "prose"]
 
 
 def test_locations_and_exclusions():

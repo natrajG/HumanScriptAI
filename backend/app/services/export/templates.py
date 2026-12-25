@@ -16,19 +16,35 @@ class Template:
     font: str
     font_size: float
     heading_numbering: str  # roman | arabic | none
-    abstract_max_words: int
-    keywords_min: int
-    keywords_max: int
+    abstract_max_words: int | None
+    keywords_min: int | None
+    keywords_max: int | None
     keywords_label: str
     required_sections: tuple[str, ...]
     ai_disclosure: str
     extra_preamble: str = ""
     notes: list[str] = field(default_factory=list)
 
+    def accepts_style(self, style: str) -> bool:
+        return (self.citation_style in ("flexible", style)
+                or self.key == "elsevier" and style in ("ieee", "elsevier", "apa"))
+
 
 _COMMON_REQUIRED = ("abstract", "introduction", "conclusion", "references")
 
+
+def general_layout(key: str, name: str) -> Template:
+    return Template(
+        key=key, name=name, citation_style="flexible", latex_class="report" if key == "thesis" else "article",
+        latex_options="12pt", columns=1, font="Times-Roman", font_size=12, heading_numbering="arabic",
+        abstract_max_words=None, keywords_min=None, keywords_max=None, keywords_label="Keywords",
+        required_sections=(), ai_disclosure="Check your destination's AI policy and disclose assistance as applicable.",
+    )
+
+
 TEMPLATES: dict[str, Template] = {
+    "general": general_layout("general", "General manuscript"),
+    "thesis": general_layout("thesis", "Thesis / dissertation"),
     "ieee": Template(
         key="ieee", name="IEEE Conference (IEEEtran)", citation_style="ieee", latex_class="IEEEtran",
         latex_options="conference", columns=2, font="Times-Roman", font_size=10, heading_numbering="roman",
@@ -77,7 +93,9 @@ TEMPLATES: dict[str, Template] = {
 
 
 def get_template(key: str) -> Template:
-    return TEMPLATES.get(key.lower(), TEMPLATES["ieee"])
+    if key.lower() not in TEMPLATES:
+        raise ValueError(f"Unsupported manuscript layout: {key}")
+    return TEMPLATES[key.lower()]
 
 
 def roman(n: int) -> str:

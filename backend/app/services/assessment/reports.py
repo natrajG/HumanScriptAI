@@ -34,7 +34,24 @@ def report_bytes(job, snapshot, fmt: str) -> tuple[bytes, str]:
     result = job.result
     for warning in snapshot.warnings + result.get("limitations", []):
         lines.append(("body", warning))
-    if job.engine == "indicators":
+    if job.engine == "similarity":
+        score = "Not assessed" if result["percent"] is None else f"{result['percent']}%"
+        lines.extend([
+            ("heading", f"Local overlap: {score}"),
+            ("body", f"Eligible words: {result['eligible_words']}; unique matched words: {result['matched_words']}"),
+        ])
+        if result["reason"]:
+            lines.append(("body", result["reason"]))
+        for source in result["sources"]:
+            percent = "Not assessed" if source["percent"] is None else f"{source['percent']}%"
+            lines.append(("heading", f"{source['filename']}: {percent}"))
+            lines.append(("body", f"File {source['id']}; {source['source_words']} source words; "
+                          f"{source['matched_words']} matched manuscript words; {source['passage_count']} passages"))
+            for match in source["matches"]:
+                lines.append(("body", f"{match['segment_id']} ({match['start']}:{match['end']}) - "
+                              f"source page/block {match['source_page']} ({match['source_start']}:"
+                              f"{match['source_end']}), {match['words']} words: {match['excerpt']}"))
+    elif job.engine == "indicators":
         lines.extend(
             [
                 ("heading", result["category"]),

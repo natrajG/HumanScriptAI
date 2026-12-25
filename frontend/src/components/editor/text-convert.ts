@@ -18,6 +18,10 @@ function citeMarker(node: PMNode): string {
 export function docToCiteText(doc: PMNode, from = 0, to = doc.content.size): string {
   const blocks: string[] = [];
   doc.nodesBetween(from, to, (node, pos) => {
+    if (node.type.name === "assetBlock") {
+      blocks.push("[Figure or table]");
+      return false;
+    }
     if (!node.isTextblock) return true;
     let line = "";
     node.forEach((child, offset) => {
@@ -30,6 +34,8 @@ export function docToCiteText(doc: PMNode, from = 0, to = doc.content.size): str
         line += (child.text ?? "").slice(a, b);
       } else if (child.type.name === "citation") {
         line += citeMarker(child);
+      } else if (child.type.name === "assetRef") {
+        line += "[Cross-reference]";
       } else if (child.type.name === "hardBreak") {
         line += " ";
       }

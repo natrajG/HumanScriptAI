@@ -17,7 +17,7 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "AI Writing Detector", icon: ScanText, href: "/ai-detector" },
   { label: "Assess Document", icon: ClipboardCheck, href: "/assessments" },
   { label: "My Research Projects", icon: FolderKanban, href: "/projects" },
-  { label: "New Research Paper", icon: FilePlus2, href: "/projects/new" },
+  { label: "New paper or thesis", icon: FilePlus2, href: "/projects/new" },
   { label: "Literature Library", icon: Library, href: "literature", projectScoped: true },
   { label: "Reference Manager", icon: BookOpen, href: "references", projectScoped: true },
   { label: "Writing Workspace", icon: PenLine, href: "write", projectScoped: true },

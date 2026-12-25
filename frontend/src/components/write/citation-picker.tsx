@@ -8,6 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { SimpleTooltip } from "@/components/ui/tooltip";
 import { VerificationBadge } from "@/components/common/verification-badge";
 import type { ReferenceOut } from "@/lib/types";
+import { CitationSearch } from "./citation-search";
 
 export function filterReferences(refs: ReferenceOut[], q: string): ReferenceOut[] {
   const s = q.trim().toLowerCase();
@@ -58,7 +59,9 @@ export function CitationPicker({ projectId, onInsert, disabled }: { projectId: s
           </button>
         </PopoverTrigger>
       </SimpleTooltip>
-      <PopoverContent className="w-96 p-2" align="end" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <PopoverContent className="max-h-[70vh] w-96 max-w-[95vw] overflow-y-auto p-2" align="end"
+        onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}>
+        <CitationSearch onInserted={() => setOpen(false)} />
         <div className="relative mb-2">
           <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" aria-hidden />
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search references…" className="pl-8" aria-label="Search references" />

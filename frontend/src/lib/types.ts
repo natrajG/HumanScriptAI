@@ -8,9 +8,18 @@ export type ISODate = string;
 export type JsonObject = Record<string, unknown>;
 
 export type CitationStyle = "ieee" | "apa" | "acm" | "springer" | "elsevier";
-export type TemplateKey = "ieee" | "acm" | "springer" | "elsevier" | "apa";
+export type TemplateKey = "ieee" | "acm" | "springer" | "elsevier" | "apa" | "general" | "thesis";
 export type ProjectRole = "owner" | "editor" | "reviewer" | "viewer";
-export type PaperType = "conference" | "journal" | "workshop" | "review" | "thesis_chapter";
+export type PaperType = "conference" | "journal" | "workshop" | "review" | "thesis_chapter" | "thesis";
+export interface ThesisProfile {
+  approach?: string;
+  language?: string;
+  institution?: string;
+  department?: string;
+  degree?: string;
+  supervisors?: string;
+  submission_date?: string;
+}
 export type ProjectStatus = "draft" | "in_review" | "submitted" | "archived";
 
 // ------------------------------------------------------------------ auth
@@ -97,6 +106,7 @@ export interface ProjectCreate {
   topic: string;
   venue?: string | null;
   paper_type?: PaperType;
+  thesis_profile?: ThesisProfile;
   target_word_count?: number;
   citation_style?: CitationStyle;
   template?: TemplateKey;
@@ -109,11 +119,14 @@ export interface ProjectCreate {
 }
 
 export interface ProjectUpdate {
+  plan_base?: ISODate;
+  question_adoptions?: Record<string, string>;
   title?: string | null;
   domain?: string | null;
   topic?: string | null;
   venue?: string | null;
-  paper_type?: string | null;
+  paper_type?: PaperType;
+  thesis_profile?: ThesisProfile | null;
   target_word_count?: number | null;
   citation_style?: CitationStyle | null;
   template?: TemplateKey | null;
@@ -129,6 +142,11 @@ export interface ProjectUpdate {
 export type GapStatus = "hypothesis" | "accepted" | "rejected";
 
 export interface ResearchGap {
+  id?: UUID;
+  category?: string;
+  question?: string;
+  adopted_question?: string | null;
+  available?: boolean;
   hypothesis?: string;
   rationale?: string;
   potential_contribution?: string;
@@ -140,7 +158,7 @@ export interface ResearchGap {
   [key: string]: unknown;
 }
 
-export interface GapUpdate { author_validated?: boolean | null; status?: GapStatus | null; notes?: string | null }
+export interface GapUpdate { gap_id?: UUID; author_validated?: boolean | null; status?: GapStatus | null; notes?: string | null }
 
 export interface ProjectOut {
   id: UUID;
@@ -150,6 +168,7 @@ export interface ProjectOut {
   topic: string;
   venue: string | null;
   paper_type: PaperType | string;
+  thesis_profile?: ThesisProfile | null;
   target_word_count: number;
   citation_style: CitationStyle | string;
   template: TemplateKey | string;
@@ -196,6 +215,7 @@ export interface SectionBrief {
 
 export interface SectionCreate {
   title: string;
+  parent_id?: UUID | null;
   key?: string | null;
   position?: number | null;
   guidance?: string | null;
@@ -218,6 +238,9 @@ export interface SectionUpdate {
 export interface SectionOut {
   id: UUID;
   project_id: UUID;
+  parent_id: UUID | null;
+  number?: string | null;
+  role?: string;
   key: string;
   title: string;
   position: number;
@@ -232,7 +255,7 @@ export interface SectionOut {
   updated_at: ISODate;
 }
 
-export interface ReorderIn { section_ids: UUID[] }
+export interface ReorderIn { section_ids: UUID[]; parents?: Record<UUID, UUID | null> }
 
 export interface VersionOut {
   id: UUID;
@@ -247,9 +270,11 @@ export interface VersionOut {
 }
 
 // ------------------------------------------------------------------ AI
-export type AIAction = "generate" | "regenerate" | "expand" | "summarize" | "improve_clarity" | "refine";
+export type GuidedAction = "brainstorm" | "thesis_statement" | "takeaways" | "structure_notes" | "paragraph"
+  | "literature_review" | "introduction" | "conclusion" | "survey_questions";
+export type AIAction = "generate" | "regenerate" | "expand" | "summarize" | "improve_clarity" | "refine" | GuidedAction;
 
-export interface AIWriteIn { action: AIAction; instructions?: string | null; selection?: string | null }
+export interface AIWriteIn { action: AIAction; instructions?: string | null; selection?: string | null; survey_relevant?: boolean }
 
 export type RefineGoal = "clarity" | "concision" | "flow" | "sentence_variety" | "voice" | "terminology";
 
@@ -385,9 +410,17 @@ export interface RunOut {
 // ------------------------------------------------------------------ sources & documents
 export type SearchProvider = "openalex" | "crossref" | "semantic_scholar" | "arxiv" | "pubmed";
 
-export interface SearchIn { query: string; providers?: SearchProvider[] | null; limit?: number }
+export interface SearchIn {
+  query: string;
+  providers?: SearchProvider[] | null;
+  limit?: number;
+  library_only?: boolean;
+  year_from?: number | null;
+  year_to?: number | null;
+}
 
 export interface PaperRecord {
+  source_id?: UUID | null;
   provider: string;
   title: string;
   authors: string[];
@@ -407,9 +440,9 @@ export interface PaperRecord {
   in_library: boolean;
 }
 
-export interface SearchOut { records: PaperRecord[]; errors: Record<string, string> | string[] | JsonObject }
+export interface SearchOut { records: PaperRecord[]; undated: PaperRecord[]; errors: Record<string, string> }
 
-export type SourceAdd = Omit<PaperRecord, "in_library" | "entry_type"> & { entry_type?: string };
+export type SourceAdd = Omit<PaperRecord, "source_id" | "in_library" | "entry_type"> & { entry_type?: string };
 
 export interface SourceUpdate { included?: boolean | null; themes?: string[] | null }
 
@@ -432,9 +465,41 @@ export interface SourceOut {
   created_at: ISODate;
 }
 
-export interface Passage { index: number; page: number | null; text: string }
+export interface Passage { index: number; page: number | null; text: string; document_id: UUID | null }
+
+export interface SourceSet {
+  id: UUID;
+  name: string;
+  kind: "collection" | "thread";
+  source_ids: UUID[];
+}
+export type ChatMode = "ask" | "summary" | "compare" | "theory" | "argument" | "gaps" | "introduction";
+export interface SourceMessage {
+  id: UUID;
+  thread_id: UUID;
+  question: string;
+  mode: ChatMode;
+  claims: { text: string; evidence: {
+    source_id: UUID; title: string; text: string; page: number | null; index: number | null; document_id: UUID | null;
+  } }[];
+  saved_at: ISODate | null;
+  note_ids: UUID[];
+}
+
+export type DocumentPurpose = "evidence" | "notes" | "guidelines" | "draft" | "style";
+export interface DraftSection { title: string; level: number; text: string }
+export interface DraftPreview {
+  sections: DraftSection[];
+  warnings: string[];
+  citations: string[];
+  figures: string[];
+}
+export interface RuleCandidate { name: string; value: string; page: number; passage: string }
 
 export interface DocumentOut {
+  purpose: DocumentPurpose;
+  imported_at: ISODate | null;
+  outline_data: { candidates: RuleCandidate[]; warnings: string[] } | null;
   id: UUID;
   source_id: UUID | null;
   filename: string;
@@ -450,6 +515,8 @@ export interface DocumentOut {
 
 export interface LiteratureRow {
   source_id: UUID;
+  abstract?: string;
+  pdf_url?: string | null;
   title: string;
   authors: string[];
   year: number | null;
@@ -471,6 +538,9 @@ export interface MatrixApproach { approach?: string; sources?: UUID[] }
 export interface MatrixLimitation { limitation?: string; sources?: UUID[] }
 
 export interface LiteratureMatrix {
+  background?: { statement: string; sources: UUID[] }[];
+  disagreements?: { comparison: string; sources: UUID[] }[];
+  prior_decisions?: ResearchGap[];
   themes?: MatrixTheme[];
   common_approaches?: MatrixApproach[];
   limitations?: MatrixLimitation[];
@@ -544,6 +614,21 @@ export interface EvidenceUpdate { status?: EvidenceStatus | null; notes?: string
 export interface DedupeOut { merged: { removed: string; kept: string }[] }
 
 // ------------------------------------------------------------------ reviews / comments / exports
+export interface SubmissionChecklist {
+  revision: string;
+  layout: string;
+  style: string;
+  sections: { id: UUID; title: string; version: number; words: number; coverage: string; reviewed: number; batches: number }[];
+  issues: { group: string; message: string; target: "write" | "reference" | "evidence" | "plan"; key: string | null }[];
+  rules: { name: string; value: string; source?: string; status: string }[];
+  review: { id: UUID; status: string; stale: boolean } | null;
+  references: number;
+  verified: number;
+  mapped: number;
+  indicators: { id: UUID; snapshot_id: UUID; title: string; finished_at: ISODate | null }[];
+  judgment: { outcome: "reviewed" | "revise"; note: string; reviewer: string | null; date: ISODate; stale: boolean } | null;
+}
+
 export interface ReviewOut {
   id: UUID;
   section_id: UUID | null;
@@ -577,6 +662,7 @@ export interface ExportCreate { format: ExportFormat; template?: TemplateKey | n
 
 export interface ExportOut {
   id: UUID;
+  package_revision?: string | null;
   format: ExportFormat | string;
   template: string;
   status: "queued" | "processing" | "ready" | "failed" | string;
@@ -584,6 +670,38 @@ export interface ExportOut {
   error: string | null;
   warnings: string[];
   created_at: ISODate;
+}
+
+export type HandoffDecision = "pending" | "reviewed" | "not_applicable";
+export type HandoffItem = "authorship" | "permissions" | "ethics_approval" | "data_availability" |
+  "funding" | "conflicts" | "ai_use";
+export interface PackageOptions {
+  format: Exclude<ExportFormat, "bibtex">;
+  anonymous: boolean;
+  decisions: Partial<Record<HandoffItem, HandoffDecision>>;
+  supplements: { name: string; text: string }[];
+}
+export interface PackagePreview {
+  preview_token: string;
+  author_emails: string[];
+  warnings: string[];
+  manuscript: string;
+  manuscript_name: string;
+  files: Record<string, string>;
+  checklist: {
+    revision: string;
+    open_feedback: number;
+    broken_citations: number;
+    skipped_or_outdated_sections: number;
+    issues_by_category: Record<string, number>;
+    requirements: Record<string, number>;
+    scientific_review: string;
+    scientific_review_stale: boolean;
+    coverage: string;
+    coverage_stale: boolean;
+    sections: { position: number; version: number; coverage: string; empty: boolean }[];
+    manual_decisions: Record<HandoffItem, HandoffDecision>;
+  };
 }
 
 export interface TemplateInfo {

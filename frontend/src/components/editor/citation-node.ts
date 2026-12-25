@@ -4,7 +4,7 @@ declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     citation: {
       /** Insert an inline citation chip for one or more reference cite keys. */
-      insertCitation: (keys: string[], label?: string) => ReturnType;
+      insertCitation: (keys: string[], label?: string, trailingSpace?: boolean) => ReturnType;
     };
   }
 }
@@ -73,13 +73,13 @@ export const Citation = Node.create({
   addCommands() {
     return {
       insertCitation:
-        (keys, label) =>
+        (keys, label, trailingSpace = true) =>
         ({ commands }) => {
           const clean = keys.map((k) => k.trim()).filter(Boolean);
           if (!clean.length) return false;
           return commands.insertContent([
             { type: this.name, attrs: { cite: clean.join(","), label: label ?? citationLabel(clean) } },
-            { type: "text", text: " " },
+            ...(trailingSpace ? [{ type: "text", text: " " }] : []),
           ]);
         },
     };

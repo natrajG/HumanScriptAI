@@ -12,7 +12,7 @@ from app.core.deps import audit, current_user, load_project
 from app.models import Citation, EvidenceClaim, Reference, ResearchSection, ResearchSource, User
 from app.schemas.api import DoiIn, EvidenceOut, EvidenceUpdate, ReferenceIn, ReferenceOut, ReferenceUpdate
 from app.services.academic.search import fetch_by_doi, normalize_doi
-from app.services.citations.formatting import dedupe_key, format_reference, make_cite_key, to_bibtex
+from app.services.citations.formatting import STYLES, dedupe_key, format_reference, make_cite_key, to_bibtex
 from app.services.jobs import verify_one
 
 router = APIRouter(tags=["references"])
@@ -107,6 +107,13 @@ async def reference_from_source(source_id: uuid.UUID, user: User = Depends(curre
     return _out(ref, p.citation_style, await _cite_counts(db, p.id))
 
 
+@router.get("/references/{ref_id}/formats")
+async def reference_formats(ref_id: uuid.UUID, user: User = Depends(current_user),
+                            db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    ref, _ = await _get_ref(db, ref_id, user)
+    return {**{style: format_reference(ref, style) for style in STYLES}, "bibtex": to_bibtex(ref)}
+
+
 @router.patch("/references/{ref_id}", response_model=ReferenceOut)
 async def update_reference(ref_id: uuid.UUID, body: ReferenceUpdate, user: User = Depends(current_user),
                            db: AsyncSession = Depends(get_db)):
@@ -194,9 +201,12 @@ async def bibtex(project_id: uuid.UUID, user: User = Depends(current_user), db: 
 # ------------------------------------------------------------------ evidence map
 @router.get("/projects/{project_id}/evidence", response_model=list[EvidenceOut])
 async def list_evidence(project_id: uuid.UUID, section_id: uuid.UUID | None = None, status: str | None = None,
+                        claim_id: uuid.UUID | None = None,
                         user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     await load_project(db, project_id, user)
     stmt = select(EvidenceClaim).where(EvidenceClaim.project_id == project_id)
+    if claim_id:
+        stmt = stmt.where(EvidenceClaim.id == claim_id)
     if section_id:
         stmt = stmt.where(EvidenceClaim.section_id == section_id)
     if status:

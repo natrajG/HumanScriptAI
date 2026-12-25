@@ -129,6 +129,7 @@ class ResearchProject(UUIDPk, Timestamps, Base):
     topic: Mapped[str] = mapped_column(Text)
     venue: Mapped[str | None] = mapped_column(String(300))
     paper_type: Mapped[str] = mapped_column(String(50), default="conference")
+    thesis_profile: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
     target_word_count: Mapped[int] = mapped_column(Integer, default=6000)
     citation_style: Mapped[str] = mapped_column(String(20), default="ieee")
     template: Mapped[str] = mapped_column(String(30), default="ieee")
@@ -218,6 +219,9 @@ class SourceDocument(UUIDPk, Timestamps, Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|processing|ready|failed
     page_count: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(String(20), default="evidence", server_default="evidence")
+    outline_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Author's own prior paper used ONLY as a style reference, with explicit permission.
     is_style_reference: Mapped[bool] = mapped_column(Boolean, default=False)
     style_consent: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -246,12 +250,34 @@ class SourceChunk(UUIDPk, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class SourceSet(UUIDPk, Timestamps, Base):
+    """Named collection or immutable source selection for a conversation."""
+    __tablename__ = "source_sets"
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        FK_UUID, ForeignKey("research_projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(150))
+    kind: Mapped[str] = mapped_column(String(20))
+    source_ids: Mapped[list[str]] = mapped_column(JSONB)
+
+
+class SourceMessage(UUIDPk, Timestamps, Base):
+    """One question/answer pair. Saving it as a note retains the original evidence."""
+    __tablename__ = "source_messages"
+    thread_id: Mapped[uuid.UUID] = mapped_column(FK_UUID, ForeignKey("source_sets.id", ondelete="CASCADE"), index=True)
+    mode: Mapped[str] = mapped_column(String(30))
+    question: Mapped[str] = mapped_column(Text)
+    claims: Mapped[list[dict]] = mapped_column(JSONB)
+    note_ids: Mapped[list[str]] = mapped_column(JSONB)
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class ResearchSection(UUIDPk, Timestamps, Base):
     __tablename__ = "research_sections"
     __table_args__ = (Index("ix_research_sections_project_position", "project_id", "position"),)
     project_id: Mapped[uuid.UUID] = mapped_column(
         FK_UUID, ForeignKey("research_projects.id", ondelete="CASCADE")
     )
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(FK_UUID, ForeignKey("research_sections.id"), index=True)
     key: Mapped[str] = mapped_column(String(60))
     title: Mapped[str] = mapped_column(String(300))
     position: Mapped[int] = mapped_column(Integer, default=0)
@@ -418,6 +444,20 @@ class ProjectComment(UUIDPk, Timestamps, Base):
     resolved: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class ManuscriptAsset(UUIDPk, Timestamps, Base):
+    __tablename__ = "manuscript_assets"
+    __table_args__ = (UniqueConstraint("asset_id", "version", name="uq_manuscript_asset_version"),)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        FK_UUID, ForeignKey("research_projects.id", ondelete="CASCADE"), index=True
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(FK_UUID)
+    version: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(10))
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    storage_key: Mapped[str | None] = mapped_column(String(500))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(FK_UUID, ForeignKey("users.id", ondelete="SET NULL"))
+
+
 class DocumentExport(UUIDPk, Timestamps, Base):
     __tablename__ = "document_exports"
     project_id: Mapped[uuid.UUID] = mapped_column(
@@ -426,6 +466,7 @@ class DocumentExport(UUIDPk, Timestamps, Base):
     requested_by: Mapped[uuid.UUID | None] = mapped_column(FK_UUID, ForeignKey("users.id", ondelete="SET NULL"))
     format: Mapped[str] = mapped_column(String(20))  # docx|pdf|latex|bibtex|markdown
     template: Mapped[str] = mapped_column(String(30))
+    package_revision: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(20), default="queued")
     storage_key: Mapped[str | None] = mapped_column(String(500))
     filename: Mapped[str | None] = mapped_column(String(300))

@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditor, type Editor } from "@tiptap/react";
+import { closeHistory } from "@tiptap/pm/history";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { manuscriptExtensions } from "@/components/editor/extensions";
@@ -20,7 +21,8 @@ export interface ApplyAIOptions {
   html: string;
   changeSource: Extract<ChangeSource, "ai_generate" | "ai_edit">;
   aiLogId: string | null;
-  /** Replace only this range (selection-based edits); otherwise the whole section content is replaced. */
+  /** Guided additions append after the final block, never replacing the selected passage. */
+  append?: boolean;
   range?: { from: number; to: number };
   /** Text the range held when the AI request was made — guards against stale ranges. */
   expectedText?: string;
@@ -39,7 +41,24 @@ export interface SectionEditorController {
   getText: () => string;
   flush: () => Promise<void>;
   applyAI: (opts: ApplyAIOptions) => Promise<boolean>;
+  decideFinding: (reviewId: string, index: number, decision: "accept" | "reject",
+    version: number, quote: string, replacement: string) => Promise<void>;
   reloadFromServer: (sec?: SectionOut) => Promise<void>;
+}
+
+export function reviewRange(ed: Editor, quote: string) {
+  if (!quote || quote.includes("[@")) return null;
+  const matches: { from: number; to: number }[] = [];
+  ed.state.doc.descendants((node, pos, parent) => {
+    if (!node.isText || !node.text || parent?.type.spec.code ||
+      node.marks.some((m) => m.type.name === "link" || m.type.name === "code")) return;
+    let start = node.text.indexOf(quote);
+    while (start >= 0 && matches.length < 2) {
+      matches.push({ from: pos + start, to: pos + start + quote.length });
+      start = node.text.indexOf(quote, start + 1);
+    }
+  });
+  return matches.length === 1 ? matches[0] : null;
 }
 
 /**
@@ -65,6 +84,18 @@ export function useSectionEditor(projectId: string, section: SectionOut, canEdit
     setVersion(v);
   };
 
+  const savedSection = useCallback((sec: SectionOut) => {
+    setVer(sec.version);
+    mergeSection(qc, projectId, sec);
+    qc.invalidateQueries({ queryKey: qk.versions(sec.id) });
+    qc.invalidateQueries({ queryKey: qk.projects.assets(projectId) });
+    qc.invalidateQueries({ queryKey: qk.projects.preview(projectId, "markdown") });
+    qc.invalidateQueries({ queryKey: qk.projects.preview(projectId, "latex") });
+    qc.invalidateQueries({ queryKey: qk.projects.references(projectId), refetchType: "none" });
+    setLastSavedAt(new Date());
+    setStatus(dirty.current ? "dirty" : "saved");
+  }, [projectId, qc]);
+
   const enqueue = useCallback(
     (body: { content_html: string; change_source: ChangeSource; ai_log_id?: string | null; summary?: string }) => {
       const run = async (): Promise<boolean> => {
@@ -72,11 +103,7 @@ export function useSectionEditor(projectId: string, section: SectionOut, canEdit
         setStatus("saving");
         try {
           const sec = await projectsApi.updateSection(section.id, { ...body, base_version: versionRef.current });
-          setVer(sec.version);
-          mergeSection(qc, projectId, sec);
-          qc.invalidateQueries({ queryKey: qk.versions(section.id) });
-          setLastSavedAt(new Date());
-          setStatus(dirty.current ? "dirty" : "saved");
+          savedSection(sec);
           return true;
         } catch (e) {
           if (e instanceof ApiError && e.status === 409) {
@@ -95,7 +122,7 @@ export function useSectionEditor(projectId: string, section: SectionOut, canEdit
       chain.current = p;
       return p;
     },
-    [projectId, qc, section.id],
+    [savedSection, section.id],
   );
 
   const saveNow = useCallback(async () => {
@@ -108,7 +135,7 @@ export function useSectionEditor(projectId: string, section: SectionOut, canEdit
   }, [enqueue]);
 
   const editor = useEditor({
-    extensions: manuscriptExtensions(),
+    extensions: manuscriptExtensions(undefined, projectId),
     content: section.content_html || "",
     editable: canEdit,
     immediatelyRender: false,
@@ -132,7 +159,7 @@ export function useSectionEditor(projectId: string, section: SectionOut, canEdit
   editorRef.current = editor;
 
   useEffect(() => {
-    editor?.setEditable(canEdit);
+    editor?.setEditable(canEdit, false);
   }, [editor, canEdit]);
 
   // Flush pending edits when switching sections/unmounting; warn before closing with unsaved changes.
@@ -180,31 +207,102 @@ export function useSectionEditor(projectId: string, section: SectionOut, canEdit
   const getText = useCallback(() => (editorRef.current ? docToCiteText(editorRef.current.state.doc) : ""), []);
 
   const applyAI = useCallback(
-    async ({ html, changeSource, aiLogId, range, expectedText, summary }: ApplyAIOptions) => {
+    async ({ html, changeSource, aiLogId, append, range, expectedText, summary }: ApplyAIOptions) => {
       const ed = editorRef.current;
       if (!ed || !canEdit) return false;
       if (conflict.current) {
         toast.error("Resolve the edit conflict (reload the section) before accepting AI text.");
         return false;
       }
-      if (timer.current) clearTimeout(timer.current);
-      if (range) {
-        const current = docToCiteText(ed.state.doc, range.from, Math.min(range.to, ed.state.doc.content.size));
-        if (expectedText !== undefined && current.trim() !== expectedText.trim()) {
-          toast.error("The selected text changed since the request. Select the passage again and retry.");
+      if (expectedText !== undefined) {
+        const doc = ed.state.doc;
+        if ((range && range.to > doc.content.size) || docToCiteText(doc, range?.from, range?.to).trim() !== expectedText.trim()) {
+          toast.error("The text changed since the request. Review the current text and try again.");
           return false;
         }
+      }
+      const position = append && !ed.isEmpty ? ed.state.doc.content.size : range;
+      if (typeof position !== "number") {
+        let hasAsset = false;
+        ed.state.doc.nodesBetween(range?.from ?? 0, range?.to ?? ed.state.doc.content.size, node => {
+          if (node.type.name === "assetBlock" || node.type.name === "assetRef") hasAsset = true;
+        });
+        if (hasAsset) {
+          toast.error("Select text without figures, tables or cross-references before applying AI edits.");
+          return false;
+        }
+      }
+      if (position !== undefined) {
         suppress.current = true;
-        ed.chain().focus().insertContentAt(range, html).run();
-        suppress.current = false;
+        try {
+          if (!ed.chain().focus().insertContentAt(position, html).run()) {
+            toast.error("Could not insert this proposal. Review the editor and try again.");
+            return false;
+          }
+        } finally {
+          suppress.current = false;
+        }
       } else {
         setContentSilently(html);
       }
+      if (timer.current) clearTimeout(timer.current);
       dirty.current = false;
       return enqueue({ content_html: ed.getHTML(), change_source: changeSource, ai_log_id: aiLogId, summary });
     },
     [canEdit, enqueue],
   );
+
+  const decideFinding: SectionEditorController["decideFinding"] = async (reviewId, index, decision, expected, quote, after) => {
+    const ed = editorRef.current;
+    if (!ed || !ed.isEditable || !canEdit || dirty.current || conflict.current ||
+      status !== "saved" || expected !== versionRef.current) {
+      toast.error("Save the current text and request a fresh review.");
+      return;
+    }
+    const { doc, selection } = ed.state;
+    const range = reviewRange(ed, quote);
+    if (decision === "accept" && (!range || selection.from !== range.from || selection.to !== range.to)) {
+      toast.error("Select the exact reviewed passage before accepting.");
+      return;
+    }
+    ed.setEditable(false, false);
+    setStatus("saving");
+    let confirmed = false;
+    try {
+      const saved = await projectsApi.decideFinding(section.id, reviewId, index, decision, expected);
+      confirmed = true;
+      if (decision === "accept" && range && !ed.isDestroyed) {
+        if (ed.state.doc !== doc) {
+          conflict.current = true;
+          setStatus("conflict");
+          toast.error("The editor changed during saving. Reload the saved correction.");
+          return;
+        }
+        // Commit the local undo step only after the server accepts the versioned change.
+        const marks = doc.resolve(range.from).nodeAfter?.marks;
+        const tr = closeHistory(ed.state.tr).replaceWith(range.from, range.to, ed.schema.text(after, marks));
+        suppress.current = true;
+        ed.view.dispatch(tr);
+        ed.view.dispatch(closeHistory(ed.state.tr));
+      }
+      if (decision === "accept") savedSection(saved);
+      else setStatus("saved");
+      toast.success(decision === "accept" ? "Correction saved. Other suggestions need a fresh review." : "Suggestion rejected.");
+    } catch (error) {
+      if (decision === "accept" && (confirmed || !(error instanceof ApiError) || error.status >= 500)) {
+        conflict.current = true;
+        setStatus("conflict");
+        toast.error("Could not confirm the editor matches the saved correction. Reload the section.");
+      } else {
+        setStatus("saved");
+        toast.error(errorMessage(error));
+      }
+    } finally {
+      suppress.current = false;
+      if (!ed.isDestroyed) ed.setEditable(true, false);
+      qc.invalidateQueries({ queryKey: qk.projects.reviews(projectId, "coverage") });
+    }
+  };
 
   return {
     editor,
@@ -218,6 +316,7 @@ export function useSectionEditor(projectId: string, section: SectionOut, canEdit
     getText,
     flush: saveNow,
     applyAI,
+    decideFinding,
     reloadFromServer,
   };
 }

@@ -20,6 +20,8 @@ import { RunProgress } from "@/components/common/run-progress";
 import { ScoreCard, ScoreGrid } from "@/components/common/score-card";
 import { IssueList } from "@/components/write/quality-tab";
 import { CategoryDetails } from "./category-details";
+import { CoveragePanel } from "./coverage-panel";
+import { SubmissionPanel } from "./submission-checklist";
 import { cn, formatDate } from "@/lib/utils";
 
 export const REVIEW_CATEGORIES: { key: string; label: string; criteria: string }[] = [
@@ -38,7 +40,7 @@ function ReviewReport({ review, previous }: { review: ReviewOut; previous?: Revi
   return (
     <div className="space-y-6">
       <div className="grid gap-4 md:grid-cols-[16rem_1fr]">
-        <ScoreCard label="Overall" score={review.scores.overall} previous={previous?.scores.overall} className="md:row-span-2" />
+        <ScoreCard label="Checklist score" score={review.scores.overall} previous={previous?.scores.overall} className="md:row-span-2" />
         {review.summary && <p className="text-sm text-muted-foreground">{review.summary}</p>}
       </div>
       <div className="space-y-2">
@@ -92,14 +94,14 @@ function SectionReviewCard({ projectId, canRun }: { projectId: string; canRun: b
     <Card>
       <CardHeader>
         <CardTitle className="text-base">Quick section review</CardTitle>
-        <CardDescription>Writing metrics and reviewer suggestions for a single section.</CardDescription>
+        <CardDescription>Section writing metrics. AI suggestions use at most the first 9,000 characters and require 60 words.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="flex gap-2">
           <Select value={sectionId} onValueChange={setSectionId}>
             <SelectTrigger aria-label="Section to review"><SelectValue placeholder="Choose section…" /></SelectTrigger>
             <SelectContent>
-              {(sections.data ?? []).map((s) => <SelectItem key={s.id} value={s.id}>{s.title}</SelectItem>)}
+              {(sections.data ?? []).map((s) => <SelectItem key={s.id} value={s.id}>{s.number && `${s.number} `}{s.title}</SelectItem>)}
             </SelectContent>
           </Select>
           <Button disabled={!sectionId || !canRun} loading={review.isPending} onClick={() => review.mutate(sectionId)}>Review</Button>
@@ -121,9 +123,12 @@ function SectionReviewCard({ projectId, canRun }: { projectId: string; canRun: b
 
 export function ReviewView() {
   const projectId = useProjectId();
-  const { canEdit } = useProjectPermissions(projectId);
+  const { canEdit, canComment } = useProjectPermissions(projectId);
   const reviews = useReviews(projectId, "full_qa");
-  const wf = useWorkflowRun(projectId, "review", [qk.projects.reviews(projectId, "full_qa")]);
+  const wf = useWorkflowRun(projectId, "review", [
+    qk.projects.reviews(projectId, "full_qa"), qk.projects.reviews(projectId, "coverage"),
+    qk.projects.checklist(projectId),
+  ]);
   const running = wf.runs.data?.some((r) => r.status === "queued" || r.status === "running") ?? false;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const list = useMemo(() => reviews.data ?? [], [reviews.data]);
@@ -141,16 +146,20 @@ export function ReviewView() {
     <PageContainer>
       <PageHeader
         title="Quality Review"
-        description="Multi-agent review of the full manuscript. Every score is derived from explicit, listed criteria."
+        description="Checklist scores use selected excerpts (up to 5,000 words per AI checklist; 4,500 for logic), not a verdict on the entire manuscript."
         actions={
           <Button onClick={() => wf.start({})} loading={wf.starting} disabled={!canEdit || running}>
-            <PlayCircle className="mr-1.5 h-4 w-4" /> Run full review
+            <PlayCircle className="mr-1.5 h-4 w-4" /> Run checklist review
           </Button>
         }
       />
       {wf.runId && (
         <RunProgress runId={wf.runId} onDone={(run) => { wf.onDone(run); setSelectedId(null); }} className="mb-6" />
       )}
+      <SubmissionPanel projectId={projectId} canReview={canComment} />
+      <CoveragePanel key={projectId} projectId={projectId} canRun={canComment}
+        running={running || wf.starting} start={wf.start} />
+      <h2 className="mb-3 font-semibold">Checklist review · selected excerpts</h2>
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <div className="min-w-0">
           {reviews.isLoading ? (
@@ -158,7 +167,7 @@ export function ReviewView() {
           ) : reviews.error ? (
             <ErrorState error={reviews.error} onRetry={() => reviews.refetch()} />
           ) : !list.length ? (
-            <EmptyState icon={ClipboardCheck} title="No reviews yet" description="Run a full review once your sections have content. It typically takes a few minutes with a local model." />
+            <EmptyState icon={ClipboardCheck} title="No checklist reviews yet" description="Run a checklist review once your sections have content." />
           ) : detail.data ? (
             <ReviewReport review={detail.data} previous={previous} />
           ) : null}

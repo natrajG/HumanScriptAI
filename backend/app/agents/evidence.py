@@ -54,9 +54,9 @@ class EvidencePack:
         return "\n\n".join(i.render() for i in self.items)
 
 
-async def build_evidence_pack(db: AsyncSession, project: ResearchProject, query: str, max_sources: int = 10
-                              ) -> EvidencePack:
-    passages = await retrieve_passages(db, project.id, query, k=16)
+async def build_evidence_pack(db: AsyncSession, project: ResearchProject, query: str, max_sources: int = 10,
+                              source_ids: set[uuid.UUID] | None = None) -> EvidencePack:
+    passages = await retrieve_passages(db, project.id, query, k=16, source_ids=source_ids)
     order: list[uuid.UUID] = []
     grouped: dict[uuid.UUID, list[dict]] = {}
     for p in passages:
@@ -68,9 +68,10 @@ async def build_evidence_pack(db: AsyncSession, project: ResearchProject, query:
             grouped[sid] = []
         if p["kind"] == "chunk":
             grouped[sid].append(p)
-    sources = {s.id: s for s in (await db.scalars(
-        select(ResearchSource).where(ResearchSource.project_id == project.id, ResearchSource.included.is_(True))
-    )).all()}
+    stmt = select(ResearchSource).where(ResearchSource.project_id == project.id, ResearchSource.included.is_(True))
+    if source_ids is not None:
+        stmt = stmt.where(ResearchSource.id.in_(source_ids))
+    sources = {s.id: s for s in await db.scalars(stmt)}
     # Fall back to most relevant/cited sources when embeddings are unavailable
     if len(order) < max_sources:
         for s in sorted(sources.values(), key=lambda s: (-(s.relevance_score or 0), -(s.citation_count or 0))):

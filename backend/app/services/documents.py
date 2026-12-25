@@ -114,24 +114,14 @@ class Chunk:
 
 
 def chunk_pages(pages: list[PageText], target_words: int = 220, overlap_words: int = 40) -> list[Chunk]:
-    """Paragraph-aware chunking that keeps page numbers for evidence locators."""
+    """Keep overlapping passages within a single page so evidence locators stay accurate."""
     chunks: list[Chunk] = []
-    buf: list[str] = []
-    buf_page = 1
     for pg in pages:
-        for para in re.split(r"\n\s*\n|\n(?=[A-Z0-9])", pg.text):
-            words = para.split()
-            if not words:
-                continue
-            if not buf:
-                buf_page = pg.page
-            buf.extend(words)
-            while len(buf) >= target_words:
-                chunks.append(Chunk(len(chunks), buf_page, " ".join(buf[:target_words])))
-                buf = buf[target_words - overlap_words:]
-                buf_page = pg.page
-    if len(buf) > 20 or (buf and not chunks):
-        chunks.append(Chunk(len(chunks), buf_page, " ".join(buf)))
+        words = pg.text.split()
+        for start in range(0, len(words), target_words - overlap_words):
+            chunks.append(Chunk(len(chunks), pg.page, " ".join(words[start:start + target_words])))
+            if start + target_words >= len(words):
+                break
     return chunks
 
 

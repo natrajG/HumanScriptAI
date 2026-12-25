@@ -64,7 +64,8 @@ def _run(coro_factory):
 def workflow_task(self, run_id: str):
     from app.services.jobs import run_workflow
 
-    _run(lambda sm: run_workflow(sm, uuid.UUID(run_id)))
+    if _run(lambda sm: run_workflow(sm, uuid.UUID(run_id))) is False:
+        raise self.retry(countdown=120, max_retries=35)
 
 
 @celery_app.task(name="hsai.process_document", bind=True, autoretry_for=(ConnectionError,), retry_backoff=True,

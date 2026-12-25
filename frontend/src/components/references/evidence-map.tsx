@@ -1,4 +1,6 @@
 "use client";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Network } from "lucide-react";
 import { useEvidence, useReferences, useUpdateEvidence } from "@/lib/api/references";
 import { useSections } from "@/lib/api/projects";
@@ -16,18 +18,22 @@ const TONE: Record<string, string> = {
   needs_review: "text-muted-foreground", unsupported: "text-destructive", contradicted: "text-destructive",
 };
 
-export function EvidenceMap({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
-  const { data, isLoading, error, refetch } = useEvidence(projectId);
+export function EvidenceMap({ projectId, canEdit, claimId }: { projectId: string; canEdit: boolean; claimId?: string }) {
+  const [selected, setSelected] = useState(claimId);
+  const { data, isLoading, error, refetch } = useEvidence(projectId, selected);
   const { data: refs } = useReferences(projectId);
   const { data: sections } = useSections(projectId);
   const update = useUpdateEvidence(projectId);
   if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
   if (isLoading) return <Skeleton className="h-64" />;
+  const clear = selected && <Button variant="link" onClick={() => setSelected(undefined)}>Show all claims</Button>;
+  if (selected && !data?.length) return <p>This mapping is no longer available. {clear}</p>;
   if (!data?.length) {
     return <EmptyState icon={Network} title="No claims mapped yet" description="When AI-drafted text cites a source, each claim is mapped here with the supporting passage so you can confirm it." />;
   }
   return (
     <div className="rounded-lg border">
+      {clear}
       <Table>
         <TableHeader>
           <TableRow>

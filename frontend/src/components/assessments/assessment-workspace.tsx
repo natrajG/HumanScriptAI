@@ -11,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { assessmentsApi, type AssessmentEngine, type AssessmentSnapshot, type SnapshotInput } from "@/lib/api/assessments";
+import { assessmentsApi, type AssessmentEngine, type AssessmentSnapshot, type ComparisonInput, type SnapshotInput } from "@/lib/api/assessments";
 import { useProjects, useSections, useVersions } from "@/lib/api/projects";
 import { researchApi } from "@/lib/api/research";
 import { errorMessage } from "@/lib/api-client";
@@ -19,8 +19,13 @@ import { cn } from "@/lib/utils";
 import { AssessmentReport, type DocumentLocation, type ReportTab } from "./assessment-report";
 
 const selectClass = "h-10 w-full rounded-md border bg-background px-3 text-sm";
+const defaultComparison: ComparisonInput = {
+  document_ids: [], include_quotations: false, include_references: false, permission_confirmed: false,
+};
+const engineNames = { indicators: "AI Writing Indicators", quality: "Academic Quality", similarity: "Local similarity" };
 const TAB_LABELS: { key: ReportTab; label: string }[] = [
   { key: "indicators", label: "AI Writing Indicators" }, { key: "quality", label: "Academic Quality" },
+  { key: "similarity", label: "Local similarity" },
   { key: "citations", label: "Citation & Evidence" }, { key: "submission", label: "Submission Readiness" },
 ];
 
@@ -44,6 +49,7 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
   const [excluded, setExcluded] = useState<string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [engines, setEngines] = useState<AssessmentEngine[]>(["indicators", "quality"]);
+  const [comparison, setComparison] = useState(defaultComparison);
   const [language, setLanguage] = useState("en");
   const [domain, setDomain] = useState("");
   const [requiredSections, setRequiredSections] = useState("");
@@ -52,7 +58,8 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
   const [tab, setTab] = useState<ReportTab>("indicators");
   const [busy, setBusy] = useState(false);
   const [location, setLocation] = useState<DocumentLocation | null>(null);
-  const [selectedJob, setSelectedJob] = useState("");
+  const linkedJob = search.get("snapshot") === snapshotId ? search.get("job") ?? "" : "";
+  const [selectedJob, setSelectedJob] = useState(linkedJob);
   const [historyOffset, setHistoryOffset] = useState(0);
   const [deleting, setDeleting] = useState(false);
   const requestKey = useRef<string | null>(null);
@@ -60,8 +67,6 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
   const projects = useProjects();
   const sections = useSections(projectId || undefined);
   const versions = useVersions(sectionId || undefined);
-  const documents = useQuery({ queryKey: ["assessment-documents", projectId],
-    queryFn: () => researchApi.documents(projectId), enabled: !!projectId });
   const history = useQuery({ queryKey: ["assessment-history", projectId, historyOffset],
     queryFn: () => assessmentsApi.history(projectId || undefined, historyOffset) });
   const snapshotQuery = useQuery({ queryKey: ["assessment-snapshot", snapshotId],
@@ -70,18 +75,33 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
     queryFn: () => assessmentsApi.jobs(snapshotId), enabled: !!snapshotId,
     refetchInterval: q => q.state.data?.some(j => ["queued", "running"].includes(j.status)) ? 2000 : false });
   const snapshot = snapshotQuery.data;
-  const engine = tab === "indicators" ? "indicators" : "quality";
+  const corpusProject = snapshot?.project_id ?? projectId;
+  const documents = useQuery({ queryKey: ["assessment-documents", corpusProject],
+    queryFn: () => researchApi.documents(corpusProject), enabled: !!corpusProject,
+    refetchInterval: q => q.state.data?.some(d => ["pending", "processing"].includes(d.status)) ? 3000 : false });
+  const projectSnapshot = !!snapshot?.project_id;
+  const availableEngines: AssessmentEngine[] = projectSnapshot ? ["indicators", "quality", "similarity"] : ["indicators", "quality"];
+  const comparing = projectSnapshot && engines.includes("similarity");
+  const sources = useQuery({ queryKey: ["comparison-sources", corpusProject],
+    queryFn: () => researchApi.sources(corpusProject, true), enabled: comparing });
+  const files = documents.data?.filter(d => d.purpose === "evidence" && d.status === "ready" &&
+    !d.is_style_reference && d.id !== snapshot?.source.document_id && sources.data?.some(s => s.id === d.source_id)) ?? [];
+  const staleSelection = comparison.document_ids.some(id => !files.some(f => f.id === id));
+  const engine = tab === "citations" || tab === "submission" ? "quality" : tab;
   const engineJobs = jobs.data?.filter(j => j.engine === engine) ?? [];
-  const job = engineJobs.find(j => j.id === selectedJob) ?? engineJobs[0];
+  const job = selectedJob ? engineJobs.find(j => j.id === selectedJob) : engineJobs[0];
 
   useEffect(() => {
     setExcluded([]);
+    setComparison(defaultComparison);
+    setEngines(["indicators", "quality"]);
+    setTab("indicators");
     setConfirmed(false);
     setLocation(null);
-    setSelectedJob("");
+    setSelectedJob(linkedJob);
     setDeleting(false);
     requestKey.current = null;
-  }, [snapshotId]);
+  }, [snapshotId, linkedJob]);
 
   const selectCapturedSnapshot = (snap: AssessmentSnapshot) => {
     qc.setQueryData(["assessment-snapshot", snap.id], snap);
@@ -121,6 +141,7 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
       await assessmentsApi.submit(snapshot.id, {
         run_key: requestKey.current,
         engines, extraction_confirmed: true, excluded_segments: excluded, language,
+        comparison: comparing ? comparison : undefined,
         domain: domain || "unspecified", document_type: snapshot.source.kind === "section" ? "section" : "academic paper",
         required_sections: requiredSections.split(",").map(s => s.trim()).filter(Boolean),
         max_words: maxWords ? Number(maxWords) : undefined, rubric_version: rubric || undefined,
@@ -128,6 +149,8 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
       await jobs.refetch();
       requestKey.current = null;
       setSelectedJob("");
+      if (comparing) setTab("similarity");
+      else if (engines.length === 1) setTab(engines[0]);
       toast.success("Assessment requests saved. Each engine reports its own status.");
     } catch (e) { toast.error(errorMessage(e)); }
     finally { setBusy(false); }
@@ -152,7 +175,7 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
   const error = metadata.error ?? history.error ?? snapshotQuery.error ?? jobs.error ?? documents.error ?? sections.error;
 
   return <PageContainer className="max-w-none">
-    <PageHeader title="Assess Document" description="Two independent reports. No automatic rewriting, authorship verdicts or detector-pass promises." />
+    <PageHeader title="Assess Document" description="Independent reports. No automatic rewriting, authorship or plagiarism verdicts." />
     {error && <p role="alert" className="mb-4 text-sm text-destructive">{errorMessage(error)}</p>}
     <div className="grid items-start gap-5 xl:grid-cols-[250px_minmax(0,1fr)]">
       <aside className="space-y-4" aria-label="Assessment input and history">
@@ -224,7 +247,8 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
               value={documentId} onChange={e => setDocumentId(e.target.value)}>
               <option value="">Choose document</option>{documents.data?.map(d => <option key={d.id} value={d.id}>{d.filename}</option>)}
             </select></label>}
-            <p className="text-xs text-muted-foreground">Up to {metadata.data?.max_words ?? 15000} words.
+            <p className="text-xs text-muted-foreground">Up to {metadata.data?.max_words ?? 15000} words,
+              200,000 characters and 5,000 segments. Only the confirmed snapshot is assessed.
               Analysis is local and does not train models on your text.</p>
             <Button loading={busy} onClick={preview}>Preview assessment input</Button>
           </CardContent>
@@ -251,18 +275,54 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
                 {metadata.data?.rubrics.map(r => <option key={r.version} value={r.version}>{r.version}</option>)}
               </select></label>
               <div className="flex flex-wrap gap-4">
-                {(["indicators", "quality"] as const).map(e => <label key={e} className="flex items-center gap-2 text-sm">
+                {availableEngines.map(e => <label key={e} className="flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={engines.includes(e)}
                     onChange={ev => setEngines(ev.target.checked ? [...engines, e] : engines.filter(x => x !== e))} />
-                  {e === "indicators" ? "AI Writing Indicators" : "Academic Quality"}
+                  {engineNames[e]}
                 </label>)}
               </div>
+              {comparing && <fieldset className="space-y-2 rounded border p-3 text-sm">
+                <legend>Local comparison · select up to 10 full texts</legend>
+                <p>Only selected, included evidence files are checked. No web search. Matches require eight consecutive words.</p>
+                {staleSelection && !sources.isLoading && <p role="alert">A selected file is unavailable.{" "}
+                  <Button size="sm" variant="outline" onClick={() => {
+                    setComparison(defaultComparison); setConfirmed(false);
+                  }}>Reset comparison</Button></p>}
+                <Button size="sm" variant="outline" onClick={() => {
+                  void documents.refetch(); void sources.refetch();
+                }}>Refresh evidence</Button>
+                {sources.error ? <p role="alert">{errorMessage(sources.error)}</p> :
+                  sources.isLoading || documents.isLoading ? <p>Loading evidence…</p> :
+                  !files.length && <p>Add evidence under Literature → Uploads and include it in the library.</p>}
+                {files.map(d => {
+                  const checked = comparison.document_ids.includes(d.id);
+                  return <label key={d.id} className="block break-all">
+                    <input type="checkbox" checked={checked} disabled={!checked && comparison.document_ids.length >= 10}
+                      onChange={() => {
+                        setComparison({ ...comparison, permission_confirmed: false, document_ids: checked
+                          ? comparison.document_ids.filter(id => id !== d.id) : [...comparison.document_ids, d.id] });
+                        setConfirmed(false);
+                      }} /> {d.filename}
+                  </label>;
+                })}
+                {(["include_quotations", "include_references"] as const).map(key => <label key={key} className="block">
+                  <input type="checkbox" checked={comparison[key]} onChange={e => {
+                    setComparison({ ...comparison, [key]: e.target.checked }); setConfirmed(false);
+                  }} /> Include {key === "include_quotations" ? "quotation" : "bibliography"} segments in similarity only
+                </label>)}
+                {comparison.document_ids.length ? <label className="block">
+                  <input type="checkbox" checked={comparison.permission_confirmed}
+                    onChange={e => setComparison({ ...comparison, permission_confirmed: e.target.checked })} />
+                  {" "}I have permission to compare these files and retain matching excerpts in project reports.
+                </label> : <p>No files selected. Local similarity will be reported as not assessed.</p>}
+              </fieldset>}
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={confirmed}
                 onChange={e => setConfirmed(e.target.checked)} />
                 I reviewed the extracted text and exclusions. These reports do not prove authorship or scientific correctness.
               </label>
               <div className="flex flex-wrap gap-2">
-                <Button onClick={submit} loading={busy} disabled={!confirmed || !engines.length}>
+                <Button onClick={submit} loading={busy} disabled={!confirmed || !engines.length ||
+                  (comparing && (staleSelection || (comparison.document_ids.length > 0 && !comparison.permission_confirmed)))}>
                   {jobs.data?.length ? "Re-run selected assessments" : "Run selected assessments"}
                 </Button>
                 {snapshot.source.section_id && <Button asChild variant="outline">
@@ -283,12 +343,15 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
                 <div className="max-h-[75vh] space-y-2 overflow-y-auto" aria-label="Assessment source preview">
                   {snapshot.segments.map(s => {
                     const marked = location && location.start >= s.start && location.start < s.end;
-                    const omitted = s.kind !== "prose" || excluded.includes(s.id);
+                    const includedForComparison = comparing && ((s.kind === "quotation" && comparison.include_quotations) ||
+                      (s.kind === "reference" && comparison.include_references));
+                    const omitted = (s.kind !== "prose" && !includedForComparison) || excluded.includes(s.id);
                     return <article key={s.id} id={`assessment-${s.id}`}
                       className={cn("rounded border p-3", marked && "border-primary", omitted && "bg-muted/50 text-muted-foreground")}>
                       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
                         <span>{s.id} · page/block {s.page} · {s.kind} · {s.word_count} words</span>
-                        {s.kind === "prose" ? <label className="ml-auto flex items-center gap-1">
+                        {includedForComparison && <span>Similarity only</span>}
+                        {s.kind === "prose" || includedForComparison ? <label className="ml-auto flex items-center gap-1">
                           <input type="checkbox" checked={excluded.includes(s.id)} onChange={e => {
                             setExcluded(e.target.checked ? [...excluded, s.id] : excluded.filter(id => id !== s.id));
                             setConfirmed(false);
@@ -308,14 +371,19 @@ export function AssessmentWorkspace({ projectId: scopedProject }: { projectId?: 
             <Card><CardHeader><CardTitle className="text-base">3. Independent reports</CardTitle></CardHeader>
               <CardContent>
                 <div className="mb-3 flex flex-wrap gap-3 text-xs" aria-live="polite">
-                  {(["indicators", "quality"] as const).map(e => <span key={e}>
-                    {e === "indicators" ? "Indicators" : "Quality"}: {jobs.data?.find(j => j.engine === e)?.status ?? "not run"}
+                  {availableEngines.map(e => <span key={e}>
+                    {e === "indicators" ? "Indicators" : e === "quality" ? "Quality" : "Similarity"}: {jobs.data?.find(j => j.engine === e)?.status ?? "not run"}
                   </span>)}
                 </div>
                 <Tabs value={tab} onValueChange={v => { setTab(v as ReportTab); setSelectedJob(""); }}>
                   <TabsList className="mb-4 flex h-auto flex-wrap justify-start">
-                    {TAB_LABELS.map(t => <TabsTrigger key={t.key} value={t.key}>{t.label}</TabsTrigger>)}
+                    {TAB_LABELS.filter(t => t.key !== "similarity" || snapshot.project_id).map(t =>
+                      <TabsTrigger key={t.key} value={t.key}>{t.label}</TabsTrigger>)}
                   </TabsList>
+                  {selectedJob && jobs.isSuccess && !job && <p role="alert">
+                    The selected report is unavailable.{" "}
+                    <Button variant="link" onClick={() => setSelectedJob("")}>Show latest report</Button>
+                  </p>}
                   {engineJobs.length > 1 && <label className="mb-4 block text-xs">Report run
                     <select className={selectClass} value={job?.id ?? ""} onChange={e => setSelectedJob(e.target.value)}>
                       {engineJobs.map(j => <option key={j.id} value={j.id}>{new Date(j.created_at).toLocaleString()} · {j.status} · {j.engine_version}</option>)}

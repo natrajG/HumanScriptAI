@@ -33,6 +33,7 @@ from app.models import (
 )
 from app.schemas.assessment import AssessmentIn, FeedbackIn, RubricIn, SnapshotIn
 from app.services import storage
+from app.services.assessment import similarity
 from app.services.assessment.indicators import MODEL_CARD
 from app.services.assessment.indicators import VERSION as INDICATOR_VERSION
 from app.services.assessment.quality import DEFAULT_RUBRIC
@@ -43,6 +44,7 @@ from app.services.dispatch import get_dispatcher
 from app.services.documents import InvalidDocument, PageText, extract_pages, validate_upload
 from app.services.paper_rewrite import load_job
 from app.services.quality.metrics import words
+from app.services.section_tree import outline_entries
 
 router = APIRouter(prefix="/assessments", tags=["assessments"])
 log = get_logger(__name__)
@@ -118,13 +120,15 @@ async def _context(db, project_id):
 
 
 async def _capture(db, request, user, title, pages, source, project_id=None, context=None):
-    text, segments, warnings = segment_pages(pages)
+    roles = {s["page"]: s["role"] for s in source.get("sections", [])}
+    text, segments, warnings = segment_pages(pages, manuscript_roles=roles)
     if not text.strip():
         raise HTTPException(422, "No extractable text. Scanned PDFs require OCR outside this tool.")
     if "\x00" in text:
         raise HTTPException(422, "Document contains unsupported NUL characters; correct extraction before assessment.")
     if len(text) > 200_000 or len(words(text)) > settings.assessment_max_words or len(segments) > 5000:
-        raise HTTPException(413, f"Assessment limit: {settings.assessment_max_words} words / 200,000 characters")
+        raise HTTPException(413, f"Assessment limit: {settings.assessment_max_words} words / "
+                                 "200,000 characters / 5,000 segments")
     context = {**(context or {}), "headings": [text[s["start"] : s["end"]] for s in segments if s["kind"] == "heading"]}
     digest = hashlib.sha256(text.encode()).hexdigest()
     existing = await db.scalar(
@@ -256,11 +260,13 @@ async def capture(
             )
         ).all()
         title = project.title
-        pages = [PageText(i + 1, f"## {s.title}\n\n{s.content_text}") for i, s in enumerate(sections)]
+        entries = outline_entries(sections, project.paper_type == "thesis")
+        pages = [PageText(i + 1, f"## {e.title}\n\n{e.section.content_text}") for i, e in enumerate(entries)]
         source = {
             "kind": "manuscript",
             "sections": [
-                {"section_id": str(s.id), "version": s.version, "page": i + 1} for i, s in enumerate(sections)
+                {"section_id": str(e.section.id), "version": e.section.version, "page": i + 1, "role": e.role}
+                for i, e in enumerate(entries)
             ],
         }
         context = await _context(db, project_id)
@@ -387,6 +393,20 @@ async def submit(
     snap = await _snapshot(db, snapshot_id, user, "reviewer")
     if set(body.excluded_segments) - {s["id"] for s in snap.segments}:
         raise HTTPException(422, "Unknown excluded segment")
+    if body.comparison:
+        if not snap.project_id:
+            raise HTTPException(422, "Local comparison requires a project snapshot")
+        available = await similarity.available_documents(db, snap.project_id, snap.source)
+        selected = {str(doc_id) for doc_id in body.comparison.document_ids}
+        if selected - available.keys():
+            raise HTTPException(422, "Select only ready, included evidence files from this project, not the input")
+        comparison = body.comparison.model_dump(exclude={"document_ids"})
+        comparison["documents"] = [
+            {"id": key, "filename": doc.filename, "sha256": doc.sha256, "source_id": str(doc.source_id),
+             "project_id": str(snap.project_id), "pdf": doc.content_type == "application/pdf"}
+            for key, doc in available.items() if key in selected
+        ]
+        comparison["excluded_documents"] = [key for key in available if key not in selected]
     rubric = DEFAULT_RUBRIC
     if body.rubric_version and body.rubric_version != QUALITY_VERSION:
         stored = await db.scalar(select(QualityRubric).where(QualityRubric.version == body.rubric_version))
@@ -402,10 +422,13 @@ async def submit(
     )
     jobs, fresh = [], []
     for engine in body.engines:
-        config = body.model_dump(mode="json", exclude={"engines", "rubric_version"})
+        config = body.model_dump(mode="json", exclude={"engines", "rubric_version", "comparison"})
         config["excluded_segments"] = sorted(set(config["excluded_segments"]))
         config["rubric"] = rubric if engine == "quality" else None
         version = INDICATOR_VERSION if engine == "indicators" else QUALITY_VERSION
+        if engine == "similarity":
+            version = similarity.VERSION
+            config["comparison"] = comparison
         key = hashlib.sha256(
             json.dumps([str(snapshot_id), engine, version, config], sort_keys=True).encode()
         ).hexdigest()

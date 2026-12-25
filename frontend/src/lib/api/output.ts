@@ -7,6 +7,8 @@ import type {
   ExportCreate,
   ExportOut,
   LLMProvidersOut,
+  PackageOptions,
+  PackagePreview,
   PreviewOut,
   PricingPlanOut,
   PricingPlanUpsert,
@@ -14,12 +16,21 @@ import type {
   RazorpayOrderOut,
   RazorpayVerifyIn,
   ReviewOut,
+  SubmissionChecklist,
   TemplateInfo,
   TransparencyOut,
   UsageOut,
 } from "@/lib/types";
 
 export const outputApi = {
+  handoff: (id: string) => api.get<{ packages: ExportOut[]; revision: string | null }>(`/projects/${id}/handoff`),
+  previewPackage: (id: string, options: PackageOptions) =>
+    api.post<PackagePreview>(`/projects/${id}/handoff/preview`, options),
+  freezePackage: (id: string, options: PackageOptions, token: string) =>
+    api.post<ExportOut>(`/projects/${id}/handoff`, { options, preview_token: token, confirmed: true }),
+  checklist: (id: string) => api.get<SubmissionChecklist>(`/projects/${id}/submission-checklist`),
+  judgment: (id: string, body: { revision: string; outcome: "reviewed" | "revise"; note: string }) =>
+    api.post<void>(`/projects/${id}/submission-checklist/judgment`, body),
   reviews: (projectId: string, params?: { kind?: string; section_id?: string; limit?: number }) =>
     api.get<ReviewOut[]>(`/projects/${projectId}/reviews`, { query: params }),
   review: (reviewId: string) => api.get<ReviewOut>(`/reviews/${reviewId}`),

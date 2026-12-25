@@ -15,9 +15,7 @@ test("register, create a project and open the writing workspace", async ({ page 
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password").fill(password);
   await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page).toHaveURL(/\/dashboard/);
-
-  await page.goto("/projects/new");
+  await expect(page).toHaveURL(/\/projects\/new$/);
   await page.getByLabel("Working title").fill(`Smoke test paper ${stamp}`);
   await page.getByLabel("Research domain").fill("Computer Science");
   await page.getByLabel("Topic & scope").fill("Evaluating retrieval-augmented generation for literature reviews.");

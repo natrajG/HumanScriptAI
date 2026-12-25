@@ -1,5 +1,7 @@
 import json
 
+from tests.conftest import PROJECT
+
 API = "/api/v1"
 
 
@@ -86,6 +88,82 @@ async def test_empty_section_review_rejected(client, auth, project):
     secs = (await client.get(f"{API}/projects/{project['id']}/sections", headers=auth)).json()
     r = await client.post(f"{API}/sections/{secs[2]['id']}/ai/technical-review", headers=auth)
     assert r.status_code == 400
+
+
+async def test_guided_drafting_requires_author_inputs_and_flags_missing_support(client, auth, fake_llm):
+    data = {key: PROJECT[key] for key in ("title", "domain", "topic")}
+    data.update(paper_type="thesis", research_questions=["How did the archive change?"])
+    pid = (await client.post(f"{API}/projects", headers=auth, json=data)).json()["id"]
+    url = f"{API}/projects/{pid}/sections"
+    roots = (await client.get(url, headers=auth)).json()
+    child = (await client.post(url, headers=auth, json={"parent_id": roots[1]["id"], "title": "Context"})).json()
+    section = f"{API}/sections/{child['id']}"
+    path = f"{section}/ai/write"
+    for action in ("structure_notes", "takeaways"):
+        assert (await client.post(path, headers=auth, json={"action": action})).status_code == 400
+    assert (await client.post(path, headers=auth, json={"action": "survey_questions"})).status_code == 422
+    assert not fake_llm.calls
+    response = await client.post(path, headers=auth, json={"action": "survey_questions", "survey_relevant": True})
+    assert response.status_code == 200
+    survey = next(c for c in fake_llm.calls if c.task == "section_survey_questions")
+    assert "neutral survey questions" in survey.messages[-1].content
+    for action, placeholder in (("conclusion", "[AUTHOR INPUT NEEDED: results or supported argument]"),
+                                ("literature_review", "[CITATION NEEDED]")):
+        result = await client.post(path, headers=auth, json={"action": action})
+        assert placeholder in result.json()["placeholders"]
+    await client.patch(section, headers=auth, json={"author_notes": "Compare the two registers."})
+    response = await client.post(f"{section}/ai/stream", headers=auth, json={"action": "structure_notes"})
+    event, proposal = parse_sse(response.text)[-1]
+    assert event == "proposal" and proposal["action"] == "structure_notes" and proposal["ai_log_id"]
+    prompt = next(c.messages[-1].content for c in fake_llm.calls if c.task == "section_structure_notes")
+    assert "1 Introduction > 1.1 Context" in prompt and "Compare the two registers" in prompt
+    assert "How did the archive change?" in prompt
+    assert not (await client.get(section, headers=auth)).json()["content_html"]
+    original = (await client.patch(section, headers=auth, json={"content_html": "<p>Author text.</p>"})).json()
+    draft = (await client.post(path, headers=auth, json={"action": "paragraph"})).json()
+    accepted = await client.patch(section, headers=auth, json={
+        "content_html": original["content_html"] + draft["html"], "change_source": "ai_edit",
+        "base_version": original["version"], "ai_log_id": draft["ai_log_id"],
+    })
+    assert accepted.json()["origin"] == "mixed"
+    versions = (await client.get(f"{section}/versions", headers=auth)).json()
+    assert versions[0]["ai_log_id"] == draft["ai_log_id"]
+    logs = (await client.get(f"{API}/projects/{pid}/ai-logs", headers=auth)).json()
+    entry = next(log for log in logs if log["id"] == draft["ai_log_id"])
+    assert entry["contribution_type"] == "drafted" and entry["author_decision"] == "accepted"
+    report = (await client.get(f"{API}/projects/{pid}/transparency", headers=auth)).json()
+    disclosure = report["suggested_disclosure"]
+    assert "accepted or modified in: Context." in disclosure
+    assert "approved by the authors" not in disclosure and "references were checked" not in disclosure
+
+
+async def test_guided_draft_reuses_selected_markers_but_not_invented_keys(client, auth, project, monkeypatch):
+    from tests import conftest
+
+    sec = await setup_section(client, auth, project)
+    monkeypatch.setattr(conftest, "fake_text", lambda _: "A result [@kept]. A study [S1]. Fiction [@invented].")
+    response = await client.post(f"{API}/sections/{sec['id']}/ai/write", headers=auth, json={
+        "action": "paragraph", "selection": "A result [@kept]."})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert 'data-cite="kept"' in result["html"] and result["cited_keys"]
+    assert "invented" not in result["html"] and result["invalid_citation_labels"] == ["[@invented]"]
+    assert "[CITATION NEEDED]" in result["placeholders"]
+
+
+async def test_refiner_retains_project_terminology_and_qualifiers(client, auth, project, monkeypatch):
+    from tests import conftest
+
+    await client.patch(f"{API}/projects/{project['id']}", headers=auth,
+                       json={"voice_profile": {"preferred_terms": ["oral histories"]}})
+    source = "The oral histories may describe the original settlement [@survey]."
+    for changed in (source.replace("oral histories", "accounts"), source.replace("may ", ""),
+                    source.replace("[@survey]", "")):
+        monkeypatch.setattr(conftest, "fake_text", lambda _, text=changed: text)
+        response = await client.post(f"{API}/ai/refine", headers=auth, json={
+            "project_id": project["id"], "text": source, "goals": ["clarity", "terminology"]})
+        out = response.json()
+        assert out["retained"] and out["revised"] == source and out["warnings"]
 
 
 async def test_refine_preserves_numbers_and_reports_metrics(client, auth, project):

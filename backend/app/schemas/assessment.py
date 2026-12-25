@@ -1,11 +1,28 @@
 import uuid
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.services.assessment.quality import DIMENSIONS
 
-Engine = Literal["indicators", "quality"]
+Engine = Literal["indicators", "quality", "similarity"]
+
+
+class ComparisonIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_ids: list[uuid.UUID] = Field(max_length=10)
+    permission_confirmed: bool = False
+    include_quotations: bool = False
+    include_references: bool = False
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if len(set(self.document_ids)) != len(self.document_ids):
+            raise ValueError("Select each comparison document only once")
+        if self.document_ids and not self.permission_confirmed:
+            raise ValueError("Confirm permission to compare the selected full texts")
+        return self
 
 
 class SnapshotIn(BaseModel):
@@ -28,8 +45,11 @@ class SnapshotIn(BaseModel):
 
 
 class AssessmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     run_key: uuid.UUID | None = None
-    engines: list[Engine] = Field(default_factory=lambda: ["indicators", "quality"], min_length=1, max_length=2)
+    engines: list[Engine] = Field(default_factory=lambda: ["indicators", "quality"], min_length=1, max_length=3)
+    comparison: ComparisonIn | None = None
     excluded_segments: list[str] = Field(default_factory=list, max_length=5000)
     language: str = Field(default="en", min_length=2, max_length=20)
     domain: str = Field(default="unspecified", max_length=200)
@@ -45,6 +65,8 @@ class AssessmentIn(BaseModel):
             raise ValueError("Required section names must be 1-100 characters")
         if len(set(self.engines)) != len(self.engines):
             raise ValueError("Duplicate engine")
+        if ("similarity" in self.engines) != (self.comparison is not None):
+            raise ValueError("Supply comparison options only for local similarity")
         return self
 
 

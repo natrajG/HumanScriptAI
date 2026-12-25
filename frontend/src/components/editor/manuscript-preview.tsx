@@ -8,9 +8,11 @@ import { cn } from "@/lib/utils";
  * Read-only rendering of manuscript HTML through the editor schema (which also acts as a whitelist —
  * unknown tags/attributes are dropped), with citation chips and placeholder highlighting.
  */
-export function ManuscriptPreview({ html, className, label = "Preview" }: { html: string; className?: string; label?: string }) {
+export function ManuscriptPreview({ html, className, label = "Preview", projectId }: {
+  html: string; className?: string; label?: string; projectId?: string;
+}) {
   const editor = useEditor({
-    extensions: manuscriptExtensions(""),
+    extensions: manuscriptExtensions("", projectId),
     content: html,
     editable: false,
     immediatelyRender: false,

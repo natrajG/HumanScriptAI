@@ -1,6 +1,12 @@
 import { api } from "./client";
 
-export type AssessmentEngine = "indicators" | "quality";
+export type AssessmentEngine = "indicators" | "quality" | "similarity";
+export interface ComparisonInput {
+  document_ids: string[];
+  permission_confirmed: boolean;
+  include_quotations: boolean;
+  include_references: boolean;
+}
 export interface AssessmentSegment {
   id: string;
   start: number;
@@ -98,6 +104,21 @@ export interface QualityResult extends ResultBase {
   }[];
   evidence_records: { claim_text: string; source_passage: string; locator: string; status: string }[];
 }
+export interface SimilarityResult extends ResultBase {
+  engine: "similarity";
+  eligible_words: number;
+  matched_words: number;
+  percent: number | null;
+  reason: string | null;
+  sources: {
+    id: string; filename: string; source_id: string; project_id: string; sha256: string; pdf: boolean;
+    source_words: number; matched_words: number; percent: number | null; passage_count: number;
+    matches: {
+      segment_id: string; page: number; start: number; end: number; words: number;
+      source_page: number; source_start: number; source_end: number; excerpt: string;
+    }[];
+  }[];
+}
 export interface AssessmentJob {
   id: string;
   snapshot_id: string;
@@ -109,10 +130,11 @@ export interface AssessmentJob {
   error: string | null;
   created_at: string;
   finished_at: string | null;
-  result: IndicatorResult | QualityResult | null;
+  result: IndicatorResult | QualityResult | SimilarityResult | null;
   configuration: {
     excluded_segments: string[]; language: string; domain: string; document_type: string;
     required_sections: string[]; max_words: number | null; rubric: Rubric | null;
+    comparison?: Omit<ComparisonInput, "document_ids"> & { excluded_documents: string[] };
   };
 }
 export interface SnapshotInput {
@@ -127,6 +149,7 @@ export interface SnapshotInput {
 export interface AssessmentInput {
   run_key?: string;
   engines: AssessmentEngine[];
+  comparison?: ComparisonInput;
   extraction_confirmed: true;
   excluded_segments: string[];
   language: string;

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, FileText, ListTree, PanelRight } from "lucide-react";
-import { useSections } from "@/lib/api/projects";
+import { useProject, useSections } from "@/lib/api/projects";
 import { useProjectId } from "@/hooks/use-project-id";
 import { useProjectPermissions } from "@/hooks/use-can-edit";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -37,8 +37,8 @@ function SectionWorkspace({
               </Link>
             </Button>
           </div>
-          <div className="flex items-center gap-2 border-b px-2 py-1 lg:hidden">
-            <Button size="sm" variant="ghost" onClick={() => setOutlineOpen(true)}><ListTree className="mr-1.5 h-4 w-4" /> Outline</Button>
+          <div className="flex items-center gap-2 border-b px-2 py-1 xl:hidden">
+            <Button size="sm" variant="ghost" className="lg:hidden" onClick={() => setOutlineOpen(true)}><ListTree className="mr-1.5 h-4 w-4" /> Outline</Button>
             <Button size="sm" variant="ghost" className="ml-auto xl:hidden" onClick={() => setPanelOpen(true)}><PanelRight className="mr-1.5 h-4 w-4" /> Assistant</Button>
           </div>
           <div className="min-h-0 flex-1"><EditorPane canComment={canComment} /></div>
@@ -69,6 +69,7 @@ export function WriteWorkspace() {
   const pathname = usePathname();
   const params = useSearchParams();
   const sections = useSections(projectId);
+  const project = useProject(projectId);
   const { canEdit, canComment } = useProjectPermissions(projectId);
   const stored = useWorkspaceStore((s) => s.activeSectionByProject[projectId]);
   const setActive = useWorkspaceStore((s) => s.setActiveSection);
@@ -90,7 +91,8 @@ export function WriteWorkspace() {
   };
 
   const outline = (
-    <OutlinePanel projectId={projectId} sections={sections.data} loading={sections.isLoading} activeId={activeId} onSelect={select} canEdit={canEdit} />
+    <OutlinePanel projectId={projectId} sections={sections.data} loading={sections.isLoading} activeId={activeId}
+      onSelect={select} canEdit={canEdit} thesis={project.data?.paper_type === "thesis"} />
   );
 
   return (

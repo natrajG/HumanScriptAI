@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { streamSectionAI } from "@/lib/api/ai";
 import { errorMessage } from "@/lib/api-client";
-import type { AIAction, AIProposal, StreamSource } from "@/lib/types";
+import type { AIProposal, AIWriteIn, StreamSource } from "@/lib/types";
 
 export type StreamPhase = "idle" | "streaming" | "proposal" | "error" | "stopped";
 
@@ -34,7 +34,7 @@ export function useAIStream() {
     setState(INITIAL);
   }, []);
 
-  const start = useCallback(async (sectionId: string, body: { action: AIAction; instructions?: string | null; selection?: string | null }) => {
+  const start = useCallback(async (sectionId: string, body: AIWriteIn) => {
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;

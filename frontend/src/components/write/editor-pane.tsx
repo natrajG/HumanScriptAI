@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { EditorToolbar } from "@/components/editor/editor-toolbar";
 import { CitationPicker } from "./citation-picker";
+import { AssetPicker } from "./asset-picker";
+import { citationTarget } from "./citation-search";
 import { SaveIndicator } from "./save-indicator";
 import { SectionBrief } from "./section-brief";
 import { VersionsSheet } from "./versions-sheet";
@@ -30,7 +32,7 @@ export function EditorPane({ canComment }: { canComment: boolean }) {
   return (
     <section aria-label="Editor" className="flex h-full min-h-0 flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-        <h1 className="mr-auto truncate font-serif text-lg font-semibold" title={section.title}>{section.title}</h1>
+        <h1 className="mr-auto truncate font-serif text-lg font-semibold" title={section.title}>{section.number && `${section.number} `}{section.title}</h1>
         <SaveIndicator status={ctl.status} lastSavedAt={ctl.lastSavedAt} />
         {ctl.status === "saved" && <Button asChild size="sm" variant="outline">
           <Link href={`/projects/${section.project_id}/assessments?section=${section.id}`}>Assess Document</Link>
@@ -88,13 +90,14 @@ export function EditorPane({ canComment }: { canComment: boolean }) {
       <EditorToolbar
         editor={editor}
         disabled={!canEdit}
-        extra={
+        extra={<>
           <CitationPicker
             projectId={section.project_id}
-            disabled={!canEdit}
-            onInsert={(r) => editor?.chain().focus().insertCitation([r.cite_key]).run()}
+            disabled={!canEdit || !editor || ctl.status === "conflict"}
+            onInsert={(r) => { if (editor) citationTarget(editor)(r.cite_key); }}
           />
-        }
+          <AssetPicker />
+        </>}
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto">

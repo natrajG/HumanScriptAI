@@ -22,6 +22,7 @@ from app.models import EvidenceClaim, Reference, ResearchSection, WritingReview
 from app.services.export.html_blocks import cite_keys_in_order
 from app.services.export.templates import get_template
 from app.services.quality.metrics import analyze_text, safe_mean, section_coverage, word_count
+from app.services.section_tree import OutlineEntry, outline_entries
 
 CHECKLISTS: dict[str, list[tuple[str, str]]] = {
     "methodology": [
@@ -67,17 +68,18 @@ class ReviewState(TypedDict, total=False):
     issues: Annotated[list[dict[str, Any]], operator.add]
 
 
-async def _sections(d: Deps) -> list[ResearchSection]:
-    return list((await d.db.scalars(select(ResearchSection).where(ResearchSection.project_id == d.project.id)
-                                    .order_by(ResearchSection.position))).all())
+async def _sections(d: Deps) -> list[OutlineEntry]:
+    rows = (await d.db.scalars(select(ResearchSection).where(ResearchSection.project_id == d.project.id)
+                               .order_by(ResearchSection.position))).all()
+    return outline_entries(rows, d.project.paper_type == "thesis")
 
 
-def _paper_text(sections: list[ResearchSection], keys: set[str] | None = None, max_words: int = 5000) -> str:
+def _paper_text(sections: list[OutlineEntry], keys: set[str] | None = None, max_words: int = 5000) -> str:
     parts, total = [], 0
     for s in sections:
-        if keys and s.key not in keys:
+        if keys and s.role not in keys and s.section.key not in keys:
             continue
-        words = s.content_text.split()
+        words = s.section.content_text.split()
         if not words:
             continue
         take = words[: max(0, max_words - total)]
@@ -126,17 +128,18 @@ async def writing_node(state: ReviewState, d: Deps) -> ReviewState:
     await d.progress("writing", "Academic Quality Reviewer: computing writing metrics")
     sections = await _sections(d)
     per, issues, weighted, wsum = {}, [], 0.0, 0
-    for s in sections:
+    for entry in sections:
+        s = entry.section
         if s.key in ("keywords", "references") or word_count(s.content_text) < 30:
             continue
         rep = analyze_text(s.content_text, d.project.voice_profile)
-        per[s.title] = rep.scores
+        per[entry.title] = rep.scores
         n = rep.metrics["word_count"]
         if rep.scores.get("overall") is not None:
             weighted += rep.scores["overall"] * n
             wsum += n
         for i in rep.issues:
-            issues.append({**i.dict(), "section": s.title})
+            issues.append({**i.dict(), "section": entry.title})
     score = round(weighted / wsum) if wsum else None
     return {"scores": {"writing_quality": score}, "details": {"writing_quality": {"per_section": per}},
             "issues": issues}
@@ -155,7 +158,7 @@ async def methodology_node(state: ReviewState, d: Deps) -> ReviewState:
 @isolated
 async def statistical_node(state: ReviewState, d: Deps) -> ReviewState:
     sections = await _sections(d)
-    text = _paper_text(sections, {"experiments", "discussion", "abstract", "conclusion"})
+    text = _paper_text(sections, {"experiments", "findings", "discussion", "abstract", "conclusion"})
     if not re.search(r"\d+(?:\.\d+)?\s*%|\bp\s*[<=>]|\baccuracy\b|\bF1\b|\bmean\b|\bstd\b", text, re.I):
         return {"details": {"statistics": {"note": "No quantitative results reported; statistical review N/A."}}}
     await d.progress("statistics", "Statistical Reviewer validating reported metrics")
@@ -181,7 +184,7 @@ async def logic_node(state: ReviewState, d: Deps) -> ReviewState:
     text = _paper_text(sections, {"abstract", "introduction", "objectives", "problem_statement", "conclusion",
                                   "discussion"}, max_words=4500)
     score, items, issues = await _checklist(d, "logic", "quality_reviewer", prompts.QUALITY_REVIEWER, text)
-    all_text = "\n\n".join(s.content_text for s in sections)
+    all_text = "\n\n".join(s.section.content_text for s in sections)
     term = analyze_text(all_text).scores.get("terminology_consistency") if word_count(all_text) > 30 else None
     combined = safe_mean([score, term]) if score is not None else term
     return {"scores": {"logical_consistency": combined},
@@ -250,10 +253,10 @@ async def citation_node(state: ReviewState, d: Deps) -> ReviewState:
 @isolated
 async def completeness_node(state: ReviewState, d: Deps) -> ReviewState:
     sections = await _sections(d)
-    prose = [s for s in sections if s.key not in ("keywords", "references")]
-    cov = section_coverage([{"title": s.title, "content_text": s.content_text} for s in prose],
+    prose = [s for s in sections if s.role not in ("keywords", "references")]
+    cov = section_coverage([{"title": s.title, "content_text": s.section.content_text} for s in prose],
                            d.project.target_word_count)
-    placeholders = sum(len(re.findall(r"\[(?:AUTHOR INPUT NEEDED|CITATION NEEDED)", s.content_text))
+    placeholders = sum(len(re.findall(r"\[(?:AUTHOR INPUT NEEDED|CITATION NEEDED)", s.section.content_text))
                        for s in sections)
     checks = {
         "sections_drafted": 1 - len(cov["empty_sections"]) / max(1, len(prose)),
@@ -277,16 +280,17 @@ async def completeness_node(state: ReviewState, d: Deps) -> ReviewState:
 async def formatting_node(state: ReviewState, d: Deps) -> ReviewState:
     t = get_template(d.project.template)
     sections = await _sections(d)
-    by_key = {s.key: s for s in sections}
+    by_key = {s.section.key: s.section for s in sections}
     refs = {r.cite_key: r for r in (await d.db.scalars(
         select(Reference).where(Reference.project_id == d.project.id))).all()}
-    cited = [k for s in sections for k in cite_keys_in_order(s.content_html)]
+    cited = [k for s in sections for k in cite_keys_in_order(s.section.content_html)]
     checks: dict[str, bool] = {}
     issues = []
     abs_words = word_count(by_key["abstract"].content_text) if "abstract" in by_key else 0
     checks["abstract_present"] = abs_words > 0
-    checks["abstract_within_limit"] = 0 < abs_words <= t.abstract_max_words
-    if abs_words > t.abstract_max_words:
+    if t.abstract_max_words is not None:
+        checks["abstract_within_limit"] = 0 < abs_words <= t.abstract_max_words
+    if t.abstract_max_words is not None and abs_words > t.abstract_max_words:
         issues.append({"category": "formatting", "severity": "minor",
                        "message": f"Abstract has {abs_words} words; {t.name} allows {t.abstract_max_words}."})
     if "abstract" in by_key and "[@" in by_key["abstract"].content_text:
@@ -295,8 +299,9 @@ async def formatting_node(state: ReviewState, d: Deps) -> ReviewState:
     else:
         checks["abstract_without_citations"] = True
     kw = len(d.project.keywords or [])
-    checks["keywords_count"] = t.keywords_min <= kw <= t.keywords_max
-    if not checks["keywords_count"]:
+    if t.keywords_min is not None and t.keywords_max is not None:
+        checks["keywords_count"] = t.keywords_min <= kw <= t.keywords_max
+    if checks.get("keywords_count") is False:
         issues.append({"category": "formatting", "severity": "minor",
                        "message": f"{kw} keywords; {t.name} expects {t.keywords_min}-{t.keywords_max}."})
     missing = sorted({k for k in cited if k not in refs})
@@ -310,10 +315,10 @@ async def formatting_node(state: ReviewState, d: Deps) -> ReviewState:
         issues.append({"category": "formatting", "severity": "minor",
                        "message": f"{len(uncited)} references are not cited in the text."})
     for key in ("introduction", "conclusion"):
-        checks[f"{key}_present"] = key in by_key and word_count(by_key[key].content_text) > 30
-    checks["citation_style_matches_template"] = d.project.citation_style == t.citation_style or \
-        (t.key == "elsevier" and d.project.citation_style in ("ieee", "elsevier", "apa"))
-    if not checks["citation_style_matches_template"]:
+        checks[f"{key}_present"] = sum(word_count(s.section.content_text) for s in sections if s.role == key) > 30
+    if t.citation_style != "flexible":
+        checks["citation_style_matches_template"] = t.accepts_style(d.project.citation_style)
+    if checks.get("citation_style_matches_template") is False:
         issues.append({"category": "formatting", "severity": "minor",
                        "message": f"Citation style '{d.project.citation_style}' differs from {t.name} default "
                                   f"'{t.citation_style}'."})

@@ -7,6 +7,7 @@ It helps researchers go from a topic to a formatted manuscript:
 
 For a complete service inventory and step-by-step rewrite, Humanizer, new-paper and
 assessment workflows, see the [HumanScriptAI User Guide](docs/USER_GUIDE.md).
+For the differences between Rewrite My Paper and the project Humanizer, the editing stages, scores and remaining acceptance gaps, see [How the HumanScriptAI Humanizer works](docs/humanizer_engine.md).
 
 1. **Create a project**: title, domain, venue, paper type, citation style, objectives and authors.
 2. **Research discovery**: searches Crossref, OpenAlex, Semantic Scholar, arXiv and PubMed, and extracts uploaded PDFs.

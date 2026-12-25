@@ -88,6 +88,11 @@ def deps_of(config: RunnableConfig) -> Deps:
 def project_brief(p: ResearchProject) -> str:
     lines = [f"Title: {p.title}", f"Domain: {p.domain}", f"Topic: {p.topic}",
              f"Target venue: {p.venue or 'unspecified'} ({p.paper_type}, ~{p.target_word_count} words)"]
+    if p.paper_type == "thesis":
+        lines.append("Full thesis. Adapt to the discipline; do not assume experiments or invent findings.")
+        for key in ("approach", "language"):
+            if value := (p.thesis_profile or {}).get(key):
+                lines.append(f"{key.title()}: {value}")
     if p.objectives:
         lines.append("Author objectives: " + "; ".join(p.objectives))
     if p.research_questions:

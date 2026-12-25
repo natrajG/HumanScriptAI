@@ -16,6 +16,9 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { WorkflowStepper, type WorkflowStep } from "./workflow-stepper";
 import { DiscoveryDialog } from "./discovery-dialog";
+import { DraftImportDialog } from "./draft-import-dialog";
+import { OutlineInputs } from "./outline-inputs";
+import { OutlineProposal } from "./outline-proposal";
 import { PlanEditor } from "./plan-editor";
 import { AuthorsCard } from "./authors-card";
 import { formatNumber, humanize, relativeTime } from "@/lib/utils";
@@ -53,11 +56,16 @@ export function ProjectOverview() {
   const refsTotal = references?.length ?? 0;
   const readyExports = exports?.filter((e) => e.status === "ready").length ?? 0;
   const base = `/projects/${id}`;
+  const thesis = project.paper_type === "thesis";
+  const proposal = thesis && outline.latest?.result.proposal && !outline.latest.result.applied_at
+    ? outline.latest : undefined;
+  const planned = thesis ? outline.runs.data?.some((run) => !!run.result.applied_at) : succeeded(outline);
 
   const defs = [
     { key: "create", label: "Create", detail: "Project defined", done: true, href: undefined },
     { key: "discovery", label: "Discovery", detail: `${sourceCount} sources`, done: sourceCount > 0 || succeeded(discovery), running: running(discovery), href: `${base}/literature` },
-    { key: "outline", label: "Outline", detail: project.problem_statement ? "Plan ready" : "Not generated", done: !!project.problem_statement || succeeded(outline), running: running(outline), href: `${base}/write` },
+    { key: "outline", label: "Outline", detail: proposal ? "Review proposal" : planned || project.problem_statement ? "Plan ready" : "Not generated",
+      done: !proposal && (!!project.problem_statement || !!planned), running: running(outline), href: proposal ? "#outline-proposal" : `${base}/write` },
     { key: "writing", label: "Writing", detail: `${drafted}/${totalSections} sections · ${formatNumber(words)} w`, done: totalSections > 0 && drafted === totalSections, href: `${base}/write` },
     { key: "quality", label: "Quality", detail: `${sectionReviews.length} section reviews`, done: sectionReviews.length > 0, href: `${base}/write` },
     { key: "citations", label: "Citations", detail: `${refsVerified}/${refsTotal} verified`, done: refsTotal > 0 && refsVerified === refsTotal, running: running(verify), href: `${base}/references` },
@@ -76,7 +84,16 @@ export function ProjectOverview() {
       description: "Search scholarly indexes, analyse abstracts and propose gap hypotheses.",
       action: <DiscoveryDialog onStart={discovery.start} loading={discovery.starting} disabled={!perms.canEdit || running(discovery)} />,
     },
-    { wf: "outline", title: "Outline & plan", icon: ListTree, tracker: outline, description: "Draft the problem statement and a section outline with guidance from your literature." },
+    {
+      wf: "outline", title: "Outline & plan", icon: ListTree, tracker: outline,
+      description: thesis ? "Generate a proposal from your plan and literature. Nothing changes until you approve."
+        : "Draft the problem statement and a section outline with guidance from your literature.",
+      action: <>
+        {proposal && <OutlineProposal key={proposal.id} run={proposal} canEdit={perms.canEdit} />}
+        <OutlineInputs key={id} projectId={id} onStart={outline.start} loading={outline.starting}
+          disabled={!perms.canEdit || running(outline)} />
+      </>,
+    },
     { wf: "review", title: "Full QA review", icon: ClipboardCheck, tracker: review, description: "Score the manuscript on seven quality dimensions with actionable issues." },
     { wf: "verify_references", title: "Verify references", icon: BookCheck, tracker: verify, description: "Check every reference against Crossref/OpenAlex metadata." },
   ];
@@ -89,6 +106,7 @@ export function ProjectOverview() {
         description={project.topic}
         actions={
           <>
+            {perms.canEdit && <DraftImportDialog key={id} projectId={id} thesis={project.paper_type === "thesis"} />}
             {perms.canEdit && <PlanEditor project={project} />}
             <Button asChild><Link href={`${base}/write`}><PenLine /> Open workspace</Link></Button>
           </>
@@ -176,7 +194,7 @@ export function ProjectOverview() {
               <ul className="space-y-1.5 text-sm">
                 {sections?.map((s) => (
                   <li key={s.id} className="flex items-center justify-between gap-2">
-                    <Link href={`${base}/write?section=${s.id}`} className="truncate hover:text-primary hover:underline">{s.title}</Link>
+                    <Link href={`${base}/write?section=${s.id}`} className="truncate hover:text-primary hover:underline">{s.number && `${s.number} `}{s.title}</Link>
                     <Badge variant={s.status === "approved" ? "success" : s.status === "drafted" ? "accent" : "muted"}>{humanize(s.status)}</Badge>
                   </li>
                 ))}

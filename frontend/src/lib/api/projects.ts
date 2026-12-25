@@ -3,7 +3,7 @@ import { api } from "./client";
 import { qk } from "./keys";
 import type {
   AuthorIn, AuthorOut, AuthorUpdate, CommentIn, CommentOut, CommentUpdate, ProjectCreate, ProjectOut,
-  ProjectSummary, ProjectUpdate, SectionCreate, SectionOut, SectionUpdate, VersionOut,
+  ProjectSummary, ProjectUpdate, ReorderIn, SectionCreate, SectionOut, SectionUpdate, VersionOut,
 } from "@/lib/types";
 
 export const projectsApi = {
@@ -20,10 +20,13 @@ export const projectsApi = {
   removeAuthor: (id: string, authorId: string) => api.del(`/projects/${id}/authors/${authorId}`),
   sections: (id: string) => api.get<SectionOut[]>(`/projects/${id}/sections`),
   createSection: (id: string, body: SectionCreate) => api.post<SectionOut>(`/projects/${id}/sections`, body),
-  reorderSections: (id: string, section_ids: string[]) =>
-    api.post<SectionOut[]>(`/projects/${id}/sections/reorder`, { section_ids }),
+  reorderSections: (id: string, body: ReorderIn) =>
+    api.post<SectionOut[]>(`/projects/${id}/sections/reorder`, body),
   getSection: (sectionId: string) => api.get<SectionOut>(`/sections/${sectionId}`),
   updateSection: (sectionId: string, body: SectionUpdate) => api.patch<SectionOut>(`/sections/${sectionId}`, body),
+  decideFinding: (sectionId: string, reviewId: string, index: number, decision: "accept" | "reject", version: number) =>
+    api.post<SectionOut>(`/sections/${sectionId}/reviews/${reviewId}/findings/${index}/${decision}`,
+      undefined, { query: { base_version: version } }),
   deleteSection: (sectionId: string) => api.del(`/sections/${sectionId}`),
   versions: (sectionId: string) => api.get<VersionOut[]>(`/sections/${sectionId}/versions`),
   version: (sectionId: string, versionId: string) => api.get<VersionOut>(`/sections/${sectionId}/versions/${versionId}`),
@@ -67,6 +70,7 @@ export function useUpdateProject(id: string) {
     mutationFn: (body: ProjectUpdate) => projectsApi.update(id, body),
     onSuccess: (p) => {
       qc.setQueryData(qk.projects.detail(id), p);
+      qc.invalidateQueries({ queryKey: qk.projects.literature(id) });
       qc.invalidateQueries({ queryKey: qk.projects.list() });
     },
   });
@@ -114,25 +118,25 @@ export function useSections(projectId: string | undefined) {
 export function useSectionMutations(projectId: string) {
   const qc = useQueryClient();
   const key = qk.projects.sections(projectId);
+  const invalidatePreview = () => {
+    qc.invalidateQueries({ queryKey: qk.projects.assets(projectId) });
+    qc.invalidateQueries({ queryKey: qk.projects.preview(projectId, "markdown") });
+    qc.invalidateQueries({ queryKey: qk.projects.preview(projectId, "latex") });
+  };
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: key });
     qc.invalidateQueries({ queryKey: qk.projects.list() });
+    invalidatePreview();
   };
   return {
     create: useMutation({ mutationFn: (b: SectionCreate) => projectsApi.createSection(projectId, b), onSuccess: invalidate }),
     reorder: useMutation({
-      mutationFn: (ids: string[]) => projectsApi.reorderSections(projectId, ids),
-      onMutate: async (ids) => {
-        await qc.cancelQueries({ queryKey: key });
-        const prev = qc.getQueryData<SectionOut[]>(key);
-        if (prev) {
-          const byId = new Map(prev.map((s) => [s.id, s]));
-          qc.setQueryData(key, ids.map((sid, i) => ({ ...byId.get(sid)!, position: i })));
-        }
-        return { prev };
+      mutationFn: (body: ReorderIn) => projectsApi.reorderSections(projectId, body),
+      onSuccess: (rows) => {
+        qc.setQueryData(key, rows);
+        invalidatePreview();
       },
-      onError: (_e, _v, ctx) => ctx?.prev && qc.setQueryData(key, ctx.prev),
-      onSuccess: (rows) => qc.setQueryData(key, rows),
+      onError: invalidate,
     }),
     remove: useMutation({ mutationFn: (sectionId: string) => projectsApi.deleteSection(sectionId), onSuccess: invalidate }),
     /** Metadata updates (title, guidance, notes, status, target). Content saves go through useSectionSave. */
@@ -145,7 +149,7 @@ export function useSectionMutations(projectId: string) {
 
 export function mergeSection(qc: ReturnType<typeof useQueryClient>, projectId: string, sec: SectionOut) {
   qc.setQueryData<SectionOut[]>(qk.projects.sections(projectId), (prev) =>
-    prev ? prev.map((s) => (s.id === sec.id ? sec : s)) : prev,
+    prev ? prev.map((s) => (s.id === sec.id ? { ...s, ...sec } : s)) : prev,
   );
   qc.setQueryData(qk.section(sec.id), sec);
 }
@@ -173,6 +177,9 @@ export function useRestoreVersion(projectId: string, sectionId: string) {
     mutationFn: (versionId: string) => projectsApi.restoreVersion(sectionId, versionId),
     onSuccess: (sec) => {
       mergeSection(qc, projectId, sec);
+      qc.invalidateQueries({ queryKey: qk.projects.assets(projectId) });
+      qc.invalidateQueries({ queryKey: qk.projects.preview(projectId, "markdown") });
+      qc.invalidateQueries({ queryKey: qk.projects.preview(projectId, "latex") });
       qc.invalidateQueries({ queryKey: qk.versions(sectionId) });
     },
   });

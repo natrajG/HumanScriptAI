@@ -67,9 +67,10 @@ function SectionDialog({
 }
 
 export function OutlinePanel({
-  projectId, sections, loading, activeId, onSelect, canEdit,
+  projectId, sections, loading, activeId, onSelect, canEdit, thesis,
 }: {
   projectId: string;
+  thesis: boolean;
   sections: SectionOut[] | undefined;
   loading: boolean;
   activeId: string | null;
@@ -78,17 +79,20 @@ export function OutlinePanel({
 }) {
   const { create, reorder, remove, update } = useSectionMutations(projectId);
   const [adding, setAdding] = useState(false);
+  const [parent, setParent] = useState<SectionOut | null>(null);
+  const [moving, setMoving] = useState<SectionOut | null>(null);
   const [editing, setEditing] = useState<SectionOut | null>(null);
   const [deleting, setDeleting] = useState<SectionOut | null>(null);
   const list = sections ?? [];
   const total = list.reduce((n, s) => n + countWords(s.content_text), 0);
 
-  const move = (idx: number, dir: -1 | 1) => {
+  const parents = new Set(list.map((s) => s.parent_id));
+  const move = (section: SectionOut, sibling: SectionOut) => {
     const ids = list.map((s) => s.id);
-    const j = idx + dir;
-    if (j < 0 || j >= ids.length) return;
-    [ids[idx], ids[j]] = [ids[j], ids[idx]];
-    reorder.mutate(ids);
+    const i = ids.indexOf(section.id);
+    const j = ids.indexOf(sibling.id);
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    reorder.mutate({ section_ids: ids });
   };
 
   return (
@@ -99,7 +103,8 @@ export function OutlinePanel({
           <p className="text-xs text-muted-foreground">{total.toLocaleString()} words</p>
         </div>
         {canEdit && (
-          <Button size="icon-sm" variant="ghost" aria-label="Add section" onClick={() => setAdding(true)}>
+          <Button size="icon-sm" variant="ghost" aria-label={thesis ? "Add chapter" : "Add section"}
+            onClick={() => { setParent(null); setAdding(true); }}>
             <Plus className="h-4 w-4" />
           </Button>
         )}
@@ -113,12 +118,16 @@ export function OutlinePanel({
           </div>
         ) : (
           <ol className="space-y-0.5 p-2">
-            {list.map((s, i) => {
+            {list.map((s) => {
+              const siblings = list.filter((other) => other.parent_id === s.parent_id && (!thesis || other.number));
+              const index = siblings.indexOf(s);
+              const previous = siblings[index - 1];
+              const next = siblings[index + 1];
               const words = countWords(s.content_text);
               const pct = s.word_target ? Math.min(100, Math.round((words / s.word_target) * 100)) : null;
               const active = s.id === activeId;
               return (
-                <li key={s.id} className="group relative">
+                <li key={s.id} className="group relative" style={{ paddingLeft: Math.min(5, (s.number?.split(".").length ?? 1) - 1) * 12 }}>
                   <button
                     type="button"
                     onClick={() => onSelect(s.id)}
@@ -130,7 +139,7 @@ export function OutlinePanel({
                   >
                     <span className="flex items-center gap-2">
                       <StatusDot status={s.status} />
-                      <span className="truncate text-sm font-medium">{s.title}</span>
+                      <span className="truncate text-sm font-medium">{s.number && `${s.number} `}{s.title}</span>
                     </span>
                     <span className="mt-1 flex items-center gap-2 pl-4 text-xs text-muted-foreground">
                       <span className="tabular-nums">{words}{s.word_target ? ` / ${s.word_target}` : ""} words</span>
@@ -155,10 +164,18 @@ export function OutlinePanel({
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem onSelect={() => setEditing(s)}><Pencil className="mr-2 h-4 w-4" />Rename / target</DropdownMenuItem>
-                        <DropdownMenuItem disabled={i === 0} onSelect={() => move(i, -1)}><ArrowUp className="mr-2 h-4 w-4" />Move up</DropdownMenuItem>
-                        <DropdownMenuItem disabled={i === list.length - 1} onSelect={() => move(i, 1)}><ArrowDown className="mr-2 h-4 w-4" />Move down</DropdownMenuItem>
+                        {thesis && s.number && <>
+                          <DropdownMenuItem onSelect={() => { setParent(s); setAdding(true); }}><Plus className="mr-2 h-4 w-4" />Add subsection</DropdownMenuItem>
+                          <DropdownMenuItem disabled={reorder.isPending} onSelect={() => setMoving(s)}>Move to…</DropdownMenuItem>
+                        </>}
+                        {(!thesis || s.number) && <>
+                          <DropdownMenuItem disabled={!previous || reorder.isPending} onSelect={() => move(s, previous)}><ArrowUp className="mr-2 h-4 w-4" />Move up</DropdownMenuItem>
+                          <DropdownMenuItem disabled={!next || reorder.isPending} onSelect={() => move(s, next)}><ArrowDown className="mr-2 h-4 w-4" />Move down</DropdownMenuItem>
+                        </>}
                         <DropdownMenuSeparator />
-                        <DropdownMenuItem destructive onSelect={() => setDeleting(s)}><Trash2 className="mr-2 h-4 w-4" />Delete</DropdownMenuItem>
+                        <DropdownMenuItem destructive disabled={parents.has(s.id)} onSelect={() => setDeleting(s)}>
+                          <Trash2 className="mr-2 h-4 w-4" />{parents.has(s.id) ? "Move subsections before deleting" : "Delete"}
+                        </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
                   )}
@@ -169,14 +186,41 @@ export function OutlinePanel({
         )}
       </ScrollArea>
 
+      <Dialog open={!!moving} onOpenChange={(open) => !open && setMoving(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Move {moving?.title}</DialogTitle>
+            <DialogDescription>All subsections move with this section. Numbering updates automatically.</DialogDescription>
+          </DialogHeader>
+          {moving && <form className="space-y-4" onSubmit={(event) => {
+            event.preventDefault();
+            const parentId = new FormData(event.currentTarget).get("parent");
+            if (typeof parentId !== "string") return;
+            reorder.mutate({
+              section_ids: [...list.filter((s) => s.id !== moving.id).map((s) => s.id), moving.id],
+              parents: { [moving.id]: parentId || null },
+            }, { onSuccess: () => setMoving(null) });
+          }}>
+            <label className="grid gap-2 text-sm">Move to the end of
+              <select name="parent" className="rounded-md border bg-background p-2" defaultValue={moving.parent_id ?? ""}>
+                <option value="">Top level (chapter)</option>
+                {list.filter((s) => s.number && s.id !== moving.id && !s.number.startsWith(`${moving.number}.`))
+                  .map((s) => <option key={s.id} value={s.id}>{s.number} {s.title}</option>)}
+              </select>
+            </label>
+            <DialogFooter><Button type="submit" loading={reorder.isPending}>Move section</Button></DialogFooter>
+          </form>}
+        </DialogContent>
+      </Dialog>
       <SectionDialog
+        key={adding ? parent?.id ?? "root" : "closed"}
         open={adding}
         onOpenChange={setAdding}
-        title="Add section"
+        title={parent ? `Add subsection under ${parent.title}` : thesis ? "Add chapter" : "Add section"}
         loading={create.isPending}
         onSubmit={(v) =>
           create.mutate(
-            { title: v.title, word_target: v.word_target, position: list.length },
+            { ...v, parent_id: parent?.id ?? null },
             { onSuccess: (sec) => { setAdding(false); onSelect(sec.id); } },
           )
         }

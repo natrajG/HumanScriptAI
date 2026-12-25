@@ -26,6 +26,7 @@ export function VersionsSheet({ open, onOpenChange }: { open: boolean; onOpenCha
   const versions = useVersions(section.id, open);
   const [selected, setSelected] = useState<string | undefined>();
   const [confirm, setConfirm] = useState(false);
+  const [compare, setCompare] = useState(false);
   const detail = useVersion(section.id, selected);
   const restore = useRestoreVersion(section.project_id, section.id);
 
@@ -80,6 +81,9 @@ export function VersionsSheet({ open, onOpenChange }: { open: boolean; onOpenCha
               <>
                 <div className="flex items-center justify-between border-b px-3 py-2">
                   <span className="text-sm font-medium">Version {detail.data.version}</span>
+                  <Button size="sm" variant="ghost" aria-pressed={compare} onClick={() => setCompare(!compare)}>
+                    {compare ? "Single view" : "Compare with editor"}
+                  </Button>
                   {ctl.canEdit && (
                     <Button size="sm" variant="outline" onClick={() => setConfirm(true)}>
                       <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Restore
@@ -87,7 +91,16 @@ export function VersionsSheet({ open, onOpenChange }: { open: boolean; onOpenCha
                   )}
                 </div>
                 <ScrollArea className="min-h-0 flex-1 px-4">
-                  <ManuscriptPreview html={detail.data.content_html ?? ""} label={`Version ${detail.data.version} preview`} />
+                  <div className={cn(compare && "grid gap-4 lg:grid-cols-2")}>
+                    <div className="min-w-0">
+                      {compare && <h3 className="mt-3 font-medium">Saved v{detail.data.version}</h3>}
+                      <ManuscriptPreview projectId={section.project_id} html={detail.data.content_html ?? ""} label={`Version ${detail.data.version} preview`} />
+                    </div>
+                    {compare && <div className="min-w-0">
+                      <h3 className="mt-3 font-medium">Current editor (including unsaved edits)</h3>
+                      <ManuscriptPreview projectId={section.project_id} html={ctl.editor?.getHTML() ?? section.content_html} label="Current editor preview" />
+                    </div>}
+                  </div>
                 </ScrollArea>
               </>
             ) : (

@@ -1,3 +1,6 @@
+# Other apps on this VM publish their own site file in /srv/caddy-sites.
+import /etc/caddy/sites/*.caddy
+
 humanscriptai.interviewassistant.in {
 	encode gzip zstd
 	request_body {

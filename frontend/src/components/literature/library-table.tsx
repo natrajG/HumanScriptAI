@@ -2,7 +2,7 @@
 import { Fragment, useState } from "react";
 import { BookPlus, ChevronDown, ChevronRight, Library, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useSourceMutations, useSources, usePassages } from "@/lib/api/research";
+import { useDocuments, useSourceMutations, useSources, usePassages } from "@/lib/api/research";
 import type { SourceOut } from "@/lib/types";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Switch } from "@/components/ui/switch";
@@ -14,16 +14,24 @@ import { EmptyState, ErrorState } from "@/components/common/empty-state";
 import { ConfirmDialog } from "@/components/common/confirm-dialog";
 import { SimpleTooltip } from "@/components/ui/tooltip";
 import { ExternalLinks, authorLine } from "./external-links";
+import { EvidencePdf } from "./evidence-pdf";
 
-function Passages({ sourceId }: { sourceId: string }) {
-  const { data, isLoading } = usePassages(sourceId);
+function Passages({ projectId, sourceId }: { projectId: string; sourceId: string }) {
+  const { data, isLoading, error } = usePassages(sourceId);
+  const docs = useDocuments(projectId);
+  const pdfs = docs.data?.filter((d) => d.source_id === sourceId && d.purpose === "evidence" &&
+    d.status === "ready" && d.content_type === "application/pdf");
+  if (error) return <p role="alert">{error.message}</p>;
   if (isLoading) return <Skeleton className="h-12" />;
   if (!data?.length) return <p className="text-xs text-muted-foreground">No full-text passages (upload a PDF to extract them).</p>;
   return (
     <ul className="max-h-60 space-y-2 overflow-y-auto">
-      {data.slice(0, 10).map((p) => (
-        <li key={p.index} className="rounded border-l-2 border-primary/40 bg-secondary/40 px-2 py-1 text-xs">
+      {data.map((p) => (
+        <li key={`${p.document_id}:${p.index}`} className="rounded border-l-2 border-primary/40 bg-secondary/40 px-2 py-1 text-xs">
+          <p className="font-medium">Passage {p.index + 1}</p>
           {p.page != null && <span className="mr-1 font-medium">p.{p.page}</span>}{p.text}
+          {p.document_id && pdfs?.some((d) => d.id === p.document_id) &&
+            <EvidencePdf projectId={projectId} documentId={p.document_id} page={p.page} />}
         </li>
       ))}
     </ul>
@@ -140,7 +148,7 @@ export function LibraryTable({ projectId, canEdit }: { projectId: string; canEdi
                         {s.abstract && <p className="text-sm text-muted-foreground">{s.abstract}</p>}
                         <div>
                           <p className="mb-1 text-xs font-medium">Extracted passages</p>
-                          <Passages sourceId={s.id} />
+                          <Passages projectId={projectId} sourceId={s.id} />
                         </div>
                       </TableCell>
                     </TableRow>

@@ -26,8 +26,14 @@ services:
       - "443:443"
     volumes:
       - ./infra/gcp/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /srv/caddy-sites:/etc/caddy/sites:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks: [default, edge]
+
+networks:
+  edge:
+    external: true
 
 volumes:
   caddy_data:

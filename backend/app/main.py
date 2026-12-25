@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 
-from app.api.v1 import ai, assessments, auth, output, projects, references, research, rewrite
+from app.api.v1 import ai, assessments, assets, auth, output, projects, references, research, rewrite
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.logging import configure_logging, get_logger
@@ -117,7 +117,7 @@ async def unhandled(request: Request, exc: Exception):
 
 
 for r in (auth.router, projects.router, research.router, ai.router, references.router, output.router,
-          rewrite.router, assessments.router):
+          rewrite.router, assessments.router, assets.router):
     app.include_router(r, prefix=settings.api_prefix)
 
 

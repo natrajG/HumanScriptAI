@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAIDecision } from "@/lib/api/ai";
-import type { AIAction } from "@/lib/types";
+import type { AIAction, GuidedAction } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -32,6 +32,18 @@ const STEP_LABEL: Record<string, string> = {
   mapping_citations: "Mapping citations to references…",
 };
 
+const GUIDED: { action: GuidedAction; label: string }[] = [
+  { action: "brainstorm", label: "Brainstorm" },
+  { action: "thesis_statement", label: "Thesis statement" },
+  { action: "takeaways", label: "Key takeaways" },
+  { action: "structure_notes", label: "Structure notes" },
+  { action: "paragraph", label: "Paragraph" },
+  { action: "literature_review", label: "Literature review" },
+  { action: "introduction", label: "Introduction" },
+  { action: "conclusion", label: "Conclusion" },
+  { action: "survey_questions", label: "Survey questions" },
+];
+
 const SCORE_ORDER = ["overall", "readability", "conciseness", "transitions", "evidence_support", "sentence_variation", "terminology_consistency"];
 
 export function AssistantTab() {
@@ -40,37 +52,50 @@ export function AssistantTab() {
   const { state, start, stop, reset } = useAIStream();
   const decision = useAIDecision(section.project_id);
   const [instructions, setInstructions] = useState("");
-  const [target, setTarget] = useState<{ action: AIAction; selection: EditorSelection | null } | null>(null);
+  const [survey, setSurvey] = useState(false);
+  const [target, setTarget] = useState<{
+    action: AIAction; selection: EditorSelection | null; append: boolean; expectedText?: string;
+  } | null>(null);
   const [accepting, setAccepting] = useState(false);
   const busy = state.phase === "streaming";
   const hasContent = !!ctl.getText().trim();
 
   const run = (action: AIAction, needsText?: boolean) => {
-    const sel = needsText ? ctl.getSelection() : null;
+    const append = GUIDED.some((item) => item.action === action);
+    const sel = needsText || append ? ctl.getSelection() : null;
+    const input = sel?.text ?? (action === "takeaways" ? ctl.getText() : null);
     if (needsText && !sel && !hasContent) {
       toast.info("Write or generate some text first, or select a passage.");
       return;
     }
-    if (sel && sel.text.length > 30000) {
+    if ((action === "structure_notes" || action === "takeaways") && !input?.trim() && !section.author_notes?.trim()) {
+      toast.info("Select a passage or add author notes in the section brief first.");
+      return;
+    }
+    if (input && input.length > 30000) {
       toast.error("The selection is too long (max 30,000 characters).");
       return;
     }
-    setTarget({ action, selection: sel });
-    void start(section.id, { action, instructions: instructions.trim() || null, selection: sel?.text ?? null });
+    setTarget({ action, selection: sel, append, expectedText: append ? ctl.getText() : sel?.text });
+    void start(section.id, {
+      action, instructions: instructions.trim() || null, selection: input,
+      ...(action === "survey_questions" && { survey_relevant: survey }),
+    });
   };
 
   const accept = async () => {
     const p = state.proposal;
     if (!p || !target) return;
     setAccepting(true);
-    const isGen = p.action === "generate" || p.action === "regenerate";
+    const isGen = p.action === "generate" || p.action === "regenerate" || (target.append && !hasContent);
     const ok = await ctl.applyAI({
       html: p.html,
       changeSource: isGen ? "ai_generate" : "ai_edit",
       aiLogId: p.ai_log_id,
-      range: !isGen && target.selection ? { from: target.selection.from, to: target.selection.to } : undefined,
-      expectedText: !isGen ? target.selection?.text : undefined,
-      summary: `Accepted AI ${p.action.replace("_", " ")}`,
+      append: target.append,
+      range: !target.append && target.selection ? { from: target.selection.from, to: target.selection.to } : undefined,
+      expectedText: target.expectedText,
+      summary: `Accepted AI ${p.action.replaceAll("_", " ")}`,
     });
     setAccepting(false);
     if (ok) {
@@ -88,7 +113,7 @@ export function AssistantTab() {
   };
 
   const p = state.proposal;
-  const replacingWhole = p && (p.action === "generate" || p.action === "regenerate" || !target?.selection);
+  const replacingWhole = p && !target?.append && !target?.selection;
 
   return (
     <div className="space-y-4">
@@ -105,7 +130,7 @@ export function AssistantTab() {
               size="sm"
               className="justify-start"
               title={hint}
-              disabled={!canEdit || busy}
+              disabled={!canEdit || busy || accepting}
               onClick={() => run(action, needsText)}
             >
               <Icon className="mr-1.5 h-3.5 w-3.5" /> {label}
@@ -113,6 +138,24 @@ export function AssistantTab() {
           ))}
         </div>
       </div>
+      <details className="rounded-md border p-3">
+        <summary className="cursor-pointer text-sm font-medium">Guided drafting</summary>
+        <p className="my-2 text-xs text-muted-foreground">
+          Select a passage for context or add notes in the section brief. Accepted drafts are added at the end,
+          not over your text. For takeaways, select a passage or use the current section.
+        </p>
+        <label className="mb-2 flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={survey} disabled={!canEdit || busy || accepting}
+            onChange={(e) => setSurvey(e.target.checked)} />
+          My study uses a survey
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          {GUIDED.filter(({ action }) => action !== "survey_questions" || survey).map(({ action, label }) => (
+            <Button key={action} size="sm" variant="outline" className="h-auto whitespace-normal"
+              disabled={!canEdit || busy || accepting} onClick={() => run(action)}>{label}</Button>
+          ))}
+        </div>
+      </details>
       <div className="grid gap-1.5">
         <Label htmlFor="ai-instructions">Instructions (optional)</Label>
         <Textarea
@@ -140,7 +183,7 @@ export function AssistantTab() {
                       ? "Stopped"
                       : "Generation failed"}
               </span>
-              {target && <Badge variant="muted">{target.action.replace("_", " ")}{target.selection ? " · selection" : ""}</Badge>}
+              {target && <Badge variant="muted">{target.action.replaceAll("_", " ")}{target.selection ? " · selection" : ""}</Badge>}
             </div>
             {busy ? (
               <Button size="sm" variant="outline" onClick={stop}><Square className="mr-1 h-3 w-3" /> Stop</Button>
@@ -204,6 +247,9 @@ export function AssistantTab() {
               {replacingWhole && hasContent && (
                 <p className="text-xs text-muted-foreground">Accepting replaces the current section content (a version is kept in history).</p>
               )}
+              {target?.append && <p className="text-xs text-muted-foreground">
+                Accepting adds this proposal at the end of the section. Verify all claims and citations first.
+              </p>}
               <div className="flex gap-2">
                 <Button size="sm" variant="success" onClick={accept} loading={accepting} disabled={!canEdit}>
                   <Check className="mr-1 h-3.5 w-3.5" /> Accept

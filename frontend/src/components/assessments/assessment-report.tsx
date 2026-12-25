@@ -5,11 +5,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
-import { assessmentsApi, type AssessmentJob, type Finding } from "@/lib/api/assessments";
+import { EvidencePdf } from "@/components/literature/evidence-pdf";
+import { assessmentsApi, type AssessmentJob, type Finding, type SimilarityResult } from "@/lib/api/assessments";
+import { researchApi } from "@/lib/api/research";
 import { errorMessage } from "@/lib/api-client";
 import { downloadBlob } from "@/lib/utils";
 
-export type ReportTab = "indicators" | "quality" | "citations" | "submission";
+export type ReportTab = "indicators" | "quality" | "citations" | "submission" | "similarity";
 export interface DocumentLocation { start: number; end: number; segmentId?: string }
 
 const featureLabels: Record<string, string> = {
@@ -58,6 +60,25 @@ function FindingCard({ finding: f, jobId, onLocate }: {
   </article>;
 }
 
+function SourcePassages({ source }: { source: SimilarityResult["sources"][number] }) {
+  const [passages, setPassages] = useState<string[]>();
+  const [loading, setLoading] = useState(false);
+  async function open() {
+    setLoading(true);
+    try {
+      const chunks = await researchApi.passages(source.source_id, 500);
+      setPassages(chunks.filter(p => p.document_id === source.id).map(p => p.text));
+    } catch (e) { toast.error(errorMessage(e)); }
+    finally { setLoading(false); }
+  }
+  return passages ? <details open>
+    <summary>Indexed source passages (first 500 chunks per source, may overlap)</summary>
+    <div className="max-h-60 space-y-2 overflow-auto">
+      {passages.length ? passages.map((text, i) => <p key={i}>{text}</p>) : "No current passages available."}
+    </div>
+  </details> : <Button size="sm" variant="outline" loading={loading} onClick={open}>View source passages</Button>;
+}
+
 export function AssessmentReport({ job, tab, onLocate, onRefresh }: {
   job?: AssessmentJob; tab: ReportTab; onLocate: (loc: DocumentLocation) => void; onRefresh: () => void;
 }) {
@@ -78,7 +99,8 @@ export function AssessmentReport({ job, tab, onLocate, onRefresh }: {
   };
   if (!job) return <p className="py-8 text-sm text-muted-foreground">This engine has not been run for this input.</p>;
   if (job.status !== "succeeded") return <div className="space-y-3 py-4" role="status">
-    <p className="font-medium">{job.engine === "indicators" ? "AI Writing Indicators" : "Academic Quality"}: {job.status}</p>
+    <p className="font-medium">{job.engine === "indicators" ? "AI Writing Indicators" :
+      job.engine === "similarity" ? "Local similarity" : "Academic Quality"}: {job.status}</p>
     {job.error && <p role="alert" className="text-sm text-destructive">{job.error}</p>}
     {["queued", "running"].includes(job.status) && <Progress value={job.progress} />}
     {job.status === "queued" && <Button variant="outline" loading={busy} onClick={() => action("cancel")}>Cancel queued job</Button>}
@@ -95,7 +117,32 @@ export function AssessmentReport({ job, tab, onLocate, onRefresh }: {
       {(["pdf", "docx", "json"] as const).map(format => <Button key={format} size="sm" variant="outline"
         disabled={busy} onClick={() => download(format)}>{format.toUpperCase()} report</Button>)}
     </div>
-    {result.engine === "indicators" ? <>
+    {result.engine === "similarity" ? <>
+      <h3 className="font-semibold">Local overlap: {result.percent === null ? "Not assessed" : `${result.percent}%`}</h3>
+      {result.reason && <p>{result.reason}</p>}
+      <p className="text-sm">{result.eligible_words} eligible words · {result.matched_words} unique matched words ·{" "}
+        {result.sources.length} selected files. Not a plagiarism verdict.</p>
+      {job.configuration.comparison && <details className="break-all text-xs">
+        <summary>Comparison exclusions</summary>
+        <p>Quotation segments: {job.configuration.comparison.include_quotations ? "included" : "excluded"} ·
+          Bibliography segments: {job.configuration.comparison.include_references ? "included" : "excluded"}</p>
+        <p>Unselected eligible file IDs: {job.configuration.comparison.excluded_documents.join(", ") || "none"}</p>
+      </details>}
+      {result.sources.map(s => <article key={s.id} className="space-y-2 rounded border p-3 text-sm">
+        <h4 className="break-all font-medium">{s.filename}: {s.percent === null ? "Not assessed" : `${s.percent}%`}</h4>
+        <p>{s.source_words} source words · {s.matched_words} matched manuscript words · {s.passage_count} passages</p>
+        <details className="break-all text-xs"><summary>File identity</summary>{s.id} · SHA-256 {s.sha256}</details>
+        {s.pdf ? <EvidencePdf projectId={s.project_id} documentId={s.id} /> : <SourcePassages source={s} />}
+        {s.matches.map(m => <div key={m.start} className="space-y-1 border-t pt-2">
+          <p className="text-xs">{m.segment_id} · {m.words} words · source page/block {m.source_page},
+            {" "}characters {m.source_start}–{m.source_end}</p>
+          <blockquote className="break-words border-l-2 pl-2">{m.excerpt}</blockquote>
+          <Button size="sm" variant="outline" onClick={() => onLocate({ start: m.start, end: m.end, segmentId: m.segment_id })}>
+            Show passage (page {m.page})</Button>
+          {s.pdf && <EvidencePdf projectId={s.project_id} documentId={s.id} page={m.source_page} />}
+        </div>)}
+      </article>)}
+    </> : result.engine === "indicators" ? <>
       <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-4">
         <Badge variant="outline">Experimental · not an authorship classifier</Badge>
         <h3 className="font-semibold">{result.category}</h3>

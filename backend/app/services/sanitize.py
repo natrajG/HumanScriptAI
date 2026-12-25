@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from html import escape
 from html.parser import HTMLParser
 
 ALLOWED_TAGS = {
-    "p", "br", "strong", "b", "em", "i", "u", "s", "sub", "sup", "code", "pre", "blockquote",
+    "p", "br", "strong", "b", "em", "i", "u", "s", "sub", "sup", "code", "pre", "blockquote", "figure",
     "h1", "h2", "h3", "h4", "ul", "ol", "li", "span", "a", "table", "thead", "tbody", "tr", "th", "td", "hr", "mark",
 }
 VOID = {"br", "hr"}
 ALLOWED_ATTRS = {
-    "span": {"data-cite", "class", "data-placeholder"},
+    "span": {"data-cite", "class", "data-placeholder", "data-xref"},
+    "figure": {"data-asset"},
     "a": {"href", "title"},
     "td": {"colspan", "rowspan"},
     "th": {"colspan", "rowspan"},
@@ -24,6 +26,8 @@ DROP_CONTENT = {"script", "style", "iframe", "object", "embed", "noscript", "tem
 def _safe_attr(tag: str, name: str, value: str | None) -> bool:
     if name not in ALLOWED_ATTRS.get(tag, set()) or value is None:
         return False
+    if name in ("data-asset", "data-xref"):
+        return bool(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value))
     if name == "href":
         v = value.strip().lower()
         return v.startswith(("http://", "https://", "mailto:", "#"))
@@ -81,3 +85,22 @@ def sanitize_html(html: str) -> str:
     p.close()
     p.out.extend(f"</{t}>" for t in reversed(p.stack))
     return "".join(p.out)
+
+
+def replace_review_text(html: str, before: str, after: str) -> str:
+    """Replace one literal text run, never attributes, citation chips, code or links."""
+    class Replacement(_Sanitizer):
+        matches = 0
+
+        def handle_data(self, data):
+            if not self.skip and not set(self.stack).intersection({"span", "code", "pre", "a"}):
+                self.matches += data.count(before)
+                data = data.replace(before, after)
+            super().handle_data(data)
+
+    parser = Replacement()
+    parser.feed(html)
+    parser.close()
+    if parser.matches != 1 or parser.stack:
+        raise ValueError("Select one plain-text passage without citations or mixed formatting")
+    return "".join(parser.out)

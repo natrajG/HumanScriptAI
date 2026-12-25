@@ -16,12 +16,17 @@ HEADINGS = re.compile(
 SENTENCE = re.compile(r"\S.*?(?:[.!?](?=\s|$)|$)", re.S)
 
 
-def segment_pages(pages: list[PageText]) -> tuple[str, list[dict], list[str]]:
+def segment_pages(
+    pages: list[PageText], *, manuscript_roles: dict[int, str] | None = None
+) -> tuple[str, list[dict], list[str]]:
     text = "\n\n".join(p.text for p in pages)
     segments: list[dict] = []
     repeated = Counter(line.strip() for p in pages for line in p.text.splitlines() if 0 < len(line.strip()) < 100)
     section, references, fenced, offset = "", False, False, 0
     for page in pages:
+        role = (manuscript_roles or {}).get(page.page)
+        if role:
+            references, fenced = role == "references", False
         # Split lines as well as paragraphs to avoid swallowing headings into prose in extracted PDFs.
         for m in re.finditer(r"[^\n]+(?:\n(?!\s*\n|#{1,6}\s)[^\n]+)*", page.text):
             for line in re.finditer(r"[^\n]+", m.group()):
@@ -33,7 +38,12 @@ def segment_pages(pages: list[PageText]) -> tuple[str, list[dict], list[str]]:
                 end = start + len(chunk)
                 kind = "prose"
                 match = HEADINGS.fullmatch(chunk)
-                if match:
+                if role and start == offset:
+                    section = chunk.removeprefix("## ")
+                    kind = "heading"
+                elif role == "references":
+                    kind = "reference"
+                elif match:
                     section = match.group(1)
                     references = section.lower() in ("references", "bibliography")
                     kind = "heading"

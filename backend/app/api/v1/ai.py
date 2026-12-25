@@ -227,6 +227,10 @@ async def refine(body: RefineIn, user: User = Depends(ai_rate_limit), db: AsyncS
         raise HTTPException(503, str(e)) from None
     revised = re.sub(r'^(?:here(?:\'s| is)[^\n]*:\s*\n)|^"""|"""$', "", resp.text.strip(), flags=re.I).strip()
     issues = passage.issues(revised)
+    terms = (voice or {}).get("preferred_terms") or []
+    if any(isinstance(term, str) and term in body.text and term not in revised for term in terms):
+        if "technical terms" not in issues:
+            issues.append("technical terms")
     if not revised or len(revised.split()) < len(passage.proposal.split()) * 0.5:
         issues.append("missing content")
     if issues:

@@ -12,6 +12,7 @@ from app.models import AssessmentJob, AssessmentSnapshot
 from app.services.assessment.indicators import ExperimentalIndicator
 from app.services.assessment.quality import assess_quality
 from app.services.assessment.segments import eligible_segments
+from app.services.assessment.similarity import ComparisonError, eligible_for_comparison, run_comparison
 
 log = get_logger(__name__)
 
@@ -49,9 +50,13 @@ async def run_assessment(sessionmaker, job_id: uuid.UUID):
             result = await asyncio.wait_for(
                 asyncio.to_thread(assess_quality, text, eligible, context, config, config["rubric"]), timeout=90
             )
+        elif engine == "similarity":
+            eligible = eligible_for_comparison(segments, config)
+            result = await asyncio.wait_for(run_comparison(sessionmaker, snapshot, eligible, config), timeout=90)
         else:
             raise ValueError("Unknown assessment engine")
         result["content_hash"] = expected_hash
+        eligible_ids = {s["id"] for s in eligible}
         result["excluded"] = [
             {
                 "segment_id": s["id"],
@@ -59,7 +64,7 @@ async def run_assessment(sessionmaker, job_id: uuid.UUID):
                 "words": s["word_count"],
             }
             for s in segments
-            if s not in eligible
+            if s["id"] not in eligible_ids
         ]
         result["duration_seconds"] = round(time.monotonic() - started, 3)
         values = {"status": "succeeded", "result": result, "progress": 100, "error": None}
@@ -67,7 +72,8 @@ async def run_assessment(sessionmaker, job_id: uuid.UUID):
         log.error("assessment_failed", job_id=str(job_id), engine=engine, error_type=type(exc).__name__)
         values = {
             "status": "failed",
-            "error": f"{type(exc).__name__}: assessment could not complete. Retry or contact support.",
+            "error": str(exc) if isinstance(exc, ComparisonError) else
+                     f"{type(exc).__name__}: assessment could not complete. Retry or contact support.",
         }
     async with sessionmaker() as db:
         await db.execute(

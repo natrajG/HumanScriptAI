@@ -69,15 +69,28 @@ export function toAuthorIn(a: AuthorValues) {
   };
 }
 
+export const projectWordLimit = (type: string) => type === "thesis" ? 100_000 : 30_000;
+
+export const thesisProfileSchema = z.object({
+  approach: z.string().trim().max(200).optional(),
+  language: z.string().trim().max(80).optional(),
+  institution: z.string().trim().max(300).optional(),
+  department: z.string().trim().max(300).optional(),
+  degree: z.string().trim().max(200).optional(),
+  supervisors: z.string().trim().max(500).optional(),
+  submission_date: z.string().trim().max(80).optional(),
+});
+
 export const projectSchema = z.object({
   title: z.string().trim().min(3, "At least 3 characters").max(500),
   domain: z.string().trim().min(2, "At least 2 characters").max(200),
   topic: z.string().trim().min(10, "Describe the topic in at least 10 characters").max(5000),
   venue: z.string().trim().max(300),
-  paper_type: z.enum(["conference", "journal", "workshop", "review", "thesis_chapter"]),
-  target_word_count: z.number({ invalid_type_error: "Enter a number" }).int().min(500, "Minimum 500").max(30000, "Maximum 30,000"),
+  paper_type: z.enum(["conference", "journal", "workshop", "review", "thesis_chapter", "thesis"]),
+  thesis_profile: thesisProfileSchema.optional(),
+  target_word_count: z.number({ invalid_type_error: "Enter a number" }).int().min(500, "Minimum 500"),
   citation_style: z.enum(["ieee", "apa", "acm", "springer", "elsevier"]),
-  template: z.enum(["ieee", "acm", "springer", "elsevier", "apa"]),
+  template: z.enum(["ieee", "acm", "springer", "elsevier", "apa", "general", "thesis"]),
   objectives: z.array(z.string()).max(30),
   research_questions: z.array(z.string()).max(30),
   keywords: z.array(z.string()).max(30),
@@ -94,6 +107,14 @@ export const projectSchema = z.object({
     style_notes: z.string().max(2000),
   }),
   allow_paid_models: z.boolean(),
+}).superRefine((v, ctx) => {
+  const max = projectWordLimit(v.paper_type);
+  if (v.target_word_count > max) {
+    ctx.addIssue({ code: "custom", path: ["target_word_count"], message: `Maximum ${max.toLocaleString("en-US")} words` });
+  }
+  if ((v.template === "thesis") !== (v.paper_type === "thesis")) {
+    ctx.addIssue({ code: "custom", path: ["template"], message: "Choose a layout matching the document type" });
+  }
 });
 export type ProjectFormValues = z.infer<typeof projectSchema>;
 

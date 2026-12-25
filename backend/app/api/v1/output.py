@@ -1,13 +1,17 @@
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.coverage import questions_hash, snapshot, stale_sections
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.deps import audit, current_user, load_project, require_admin
@@ -39,11 +43,13 @@ from app.services import storage
 from app.services.dispatch import get_dispatcher
 from app.services.export.exporters import EXPORTERS
 from app.services.export.templates import TEMPLATES, get_template
+from app.services.handoff import FreezeRequest, PackageOptions, load_snapshot, prepare_package
 from app.services.jobs import ai_disclosure_text, build_paper_doc
 from app.services.llm.router import get_router
 from app.services.payments.fx import get_usd_to_inr_rate
 from app.services.payments.razorpay import create_order, new_receipt, verify_signature
 from app.services.payments.razorpay import is_configured as razorpay_configured
+from app.services.submission import submission_checklist
 
 router = APIRouter(tags=["output"])
 
@@ -73,6 +79,33 @@ async def ensure_pricing_seeded(db: AsyncSession) -> None:
 
 
 # ------------------------------------------------------------------ reviews
+class ScientificJudgment(BaseModel):
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    outcome: Literal["revise", "reviewed"]
+    note: str = Field(min_length=1, max_length=1500, pattern=r"^[^\x00]+$")
+
+
+@router.get("/projects/{project_id}/submission-checklist")
+async def checklist(project_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    project = await load_project(db, project_id, user)
+    return await submission_checklist(db, project)
+
+
+@router.post("/projects/{project_id}/submission-checklist/judgment", status_code=204)
+async def record_judgment(project_id: uuid.UUID, body: ScientificJudgment, request: Request,
+                          user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    project = await load_project(db, project_id, user, "reviewer")
+    if not body.note.strip():
+        raise HTTPException(422, "Describe your review of scientific validity")
+    current = await submission_checklist(db, project)
+    if current["revision"] != body.revision:
+        raise HTTPException(409, "The manuscript or evidence changed. Refresh the checklist before recording review.")
+    db.add(WritingReview(project_id=project.id, kind="scientific_judgment", created_by=user.id,
+                         summary=body.note.strip(), metrics={"revision": body.revision, "outcome": body.outcome}))
+    await audit(db, request, user.id, "review.scientific_judgment", "project", str(project.id), outcome=body.outcome)
+    await db.commit()
+
+
 @router.get("/projects/{project_id}/reviews", response_model=list[ReviewOut])
 async def list_reviews(project_id: uuid.UUID, kind: str | None = None, section_id: uuid.UUID | None = None,
                        limit: int = 20, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
@@ -82,6 +115,13 @@ async def list_reviews(project_id: uuid.UUID, kind: str | None = None, section_i
         stmt = stmt.where(WritingReview.kind == kind)
     if section_id:
         stmt = stmt.where(WritingReview.section_id == section_id)
+    if kind == "coverage":
+        # The history picker needs only metadata; fetch checkpoints and findings for the selected report.
+        columns = (WritingReview.id, WritingReview.section_id, WritingReview.kind, WritingReview.summary,
+                   WritingReview.created_at)
+        rows = await db.execute(stmt.with_only_columns(*columns).order_by(WritingReview.created_at.desc())
+                                .limit(min(limit, 100)))
+        return [ReviewOut(**row, metrics={}, issues=[], scores={}) for row in rows.mappings()]
     return (await db.scalars(stmt.order_by(WritingReview.created_at.desc()).limit(min(limit, 100)))).all()
 
 
@@ -90,7 +130,14 @@ async def get_review(review_id: uuid.UUID, user: User = Depends(current_user), d
     r = await db.get(WritingReview, review_id)
     if r is None:
         raise HTTPException(404, "Review not found")
-    await load_project(db, r.project_id, user)
+    project = await load_project(db, r.project_id, user)
+    if r.kind == "coverage":
+        manifest, _ = await snapshot(db, project)
+        saved_ids = {s["id"] for s in r.metrics["manifest"]}
+        metrics = {**r.metrics, "stale": stale_sections(r.metrics, manifest),
+                   "added": [s["title"] for s in manifest if s["id"] not in saved_ids],
+                   "questions_changed": r.metrics["questions_hash"] != questions_hash(project)}
+        return ReviewOut.model_validate(r).model_copy(update={"metrics": metrics})
     return r
 
 
@@ -255,6 +302,60 @@ async def templates():
             for t in TEMPLATES.values()]
 
 
+@router.get("/projects/{project_id}/handoff")
+async def handoff_history(project_id: uuid.UUID, user: User = Depends(current_user),
+                          db: AsyncSession = Depends(get_db)):
+    await load_project(db, project_id, user)
+    packages = await db.scalars(select(DocumentExport).where(
+        DocumentExport.project_id == project_id, DocumentExport.format == "package"
+    ).order_by(DocumentExport.created_at.desc()))
+    history = [ExportOut.model_validate(item) for item in packages]
+    return {"packages": history, "revision": (await load_snapshot(db, project_id)).revision if history else None}
+
+
+@router.post("/projects/{project_id}/handoff/preview")
+async def preview_package(project_id: uuid.UUID, body: PackageOptions, user: User = Depends(current_user),
+                          db: AsyncSession = Depends(get_db)):
+    await load_project(db, project_id, user, "editor")
+    snapshot = await load_snapshot(db, project_id)
+    return prepare_package(snapshot, body).preview()
+
+
+@router.post("/projects/{project_id}/handoff", response_model=ExportOut, status_code=201)
+async def freeze_package(project_id: uuid.UUID, body: FreezeRequest, request: Request,
+                         user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    project = await load_project(db, project_id, user, "editor")
+    snapshot = await load_snapshot(db, project_id)
+    package = prepare_package(snapshot, body.options)
+    if package.token != body.preview_token:
+        raise HTTPException(409, "Project or package selections changed. Preview the package again.")
+    frozen_at = datetime.now(UTC)
+    try:
+        data = await asyncio.to_thread(package.archive, body.options.format, frozen_at)
+    except ValueError as exc:
+        raise HTTPException(422, f"Cannot prepare package: {exc}") from exc
+    package_id = uuid.uuid4()
+    key = f"exports/{project_id}/{package_id}.zip"
+    prefix = "anonymous" if body.options.anonymous else "submission"
+    item = DocumentExport(
+        id=package_id, project_id=project_id, requested_by=user.id, template=project.template,
+        format="package", status="ready", storage_key=key, package_revision=snapshot.revision,
+        filename=f"{prefix}-{body.options.format}-{frozen_at:%Y%m%d-%H%M%S}.zip", created_at=frozen_at,
+        warnings=package.warnings,
+    )
+    db.add(item)
+    await audit(db, request, user.id, "handoff.freeze", "export", str(package_id), project_id=str(project_id))
+    await db.flush()
+    await storage.put_bytes(key, data, "application/zip")
+    try:
+        await db.commit()
+    except SQLAlchemyError:
+        await storage.delete(key)
+        raise
+    await db.refresh(item)
+    return item
+
+
 @router.post("/projects/{project_id}/exports", response_model=ExportOut, status_code=202)
 async def create_export(project_id: uuid.UUID, body: ExportCreate, request: Request,
                         user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
@@ -265,6 +366,8 @@ async def create_export(project_id: uuid.UUID, body: ExportCreate, request: Requ
         if existing:
             return existing
     tpl = get_template(body.template or p.template)
+    if (tpl.key == "thesis") != (p.paper_type == "thesis"):
+        raise HTTPException(422, "Choose a layout matching the project type")
     exp = DocumentExport(project_id=p.id, requested_by=user.id, format=body.format, template=tpl.key,
                          idempotency_key=body.idempotency_key, warnings=[])
     db.add(exp)
@@ -279,7 +382,8 @@ async def create_export(project_id: uuid.UUID, body: ExportCreate, request: Requ
 @router.get("/projects/{project_id}/exports", response_model=list[ExportOut])
 async def list_exports(project_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     await load_project(db, project_id, user)
-    return (await db.scalars(select(DocumentExport).where(DocumentExport.project_id == project_id)
+    return (await db.scalars(select(DocumentExport).where(DocumentExport.project_id == project_id,
+                                                         DocumentExport.format != "package")
                              .order_by(DocumentExport.created_at.desc()).limit(50))).all()
 
 
@@ -301,7 +405,7 @@ async def download_export(export_id: uuid.UUID, user: User = Depends(current_use
     if exp.status != "ready" or not exp.storage_key:
         raise HTTPException(409, f"Export is {exp.status}")
     data = await storage.get_bytes(exp.storage_key)
-    mime = EXPORTERS[exp.format][2]
+    mime = "application/zip" if exp.format == "package" else EXPORTERS[exp.format][2]
     return Response(data, media_type=mime, headers={
         "Content-Disposition": f'attachment; filename="{exp.filename}"', "Cache-Control": "private, no-store"})
 
@@ -320,7 +424,7 @@ async def preview(project_id: uuid.UUID, format: str = "markdown", user: User = 
         from app.services.export.exporters import to_latex
 
         content = to_latex(doc)[0]
-    return {"content": content, "warnings": doc.warnings}
+    return {"content": content, "warnings": doc.export_warnings(format)}
 
 
 # ------------------------------------------------------------------ transparency

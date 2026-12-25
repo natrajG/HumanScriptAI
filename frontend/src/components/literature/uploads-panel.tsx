@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { FileText, RefreshCw, Trash2, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
 import { useDocumentMutations, useDocuments } from "@/lib/api/research";
+import type { DocumentPurpose } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
@@ -13,12 +14,18 @@ import { cn, formatDate, humanize } from "@/lib/utils";
 const ACCEPT = ".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown";
 const EXT_RE = /\.(pdf|docx|txt|md)$/i;
 
+const purposes: Record<DocumentPurpose, string> = {
+  evidence: "Research evidence", notes: "Author notes", guidelines: "Formatting guidelines",
+  draft: "Manuscript draft", style: "Style reference",
+};
+
 export function UploadsPanel({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
   const { data, isLoading } = useDocuments(projectId);
   const m = useDocumentMutations(projectId);
   const inputRef = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
-  const [isStyle, setIsStyle] = useState(false);
+  const [purpose, setPurpose] = useState<DocumentPurpose>("evidence");
+  const isStyle = purpose === "style";
   const [consent, setConsent] = useState(false);
 
   const upload = (files: FileList | File[] | null) => {
@@ -33,7 +40,7 @@ export function UploadsPanel({ projectId, canEdit }: { projectId: string; canEdi
         continue;
       }
       m.upload.mutate(
-        { file, isStyleReference: isStyle, styleConsent: isStyle && consent },
+        { file, purpose, styleConsent: isStyle && consent },
         { onSuccess: () => toast.success(`${file.name} uploaded — processing…`) },
       );
     }
@@ -43,6 +50,25 @@ export function UploadsPanel({ projectId, canEdit }: { projectId: string; canEdi
     <div className="space-y-4">
       {canEdit && (
         <>
+          <label className="grid gap-1 text-sm">Upload as
+            <select className="rounded-md border bg-background p-2" value={purpose}
+              onChange={(e) => { setPurpose(e.target.value as DocumentPurpose); setConsent(false); }}>
+              {Object.entries(purposes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
+          <p className="text-xs text-muted-foreground">
+            {purpose === "evidence" ? "Only upload research you intend to cite here. Files become included sources."
+              : purpose === "draft" ? "Stored without rewriting or citing. Use Overview > Import draft for DOCX, TXT or Markdown."
+              : isStyle ? "Used only to learn your writing style, never as evidence."
+              : "Not evidence. Select these inputs in Overview > Outline & plan after processing."}
+          </p>
+          {isStyle && (
+            <label className="flex items-start gap-2 rounded-md bg-warning/10 p-2 text-xs">
+              <Checkbox checked={consent} onCheckedChange={(c) => setConsent(c === true)} aria-required />
+              I confirm I am the author of this text (or have the right to use it) and consent to it being analysed
+              to build a voice profile for this project. It will not be used to train models.
+            </label>
+          )}
           <div
             role="button"
             tabIndex={0}
@@ -59,27 +85,8 @@ export function UploadsPanel({ projectId, canEdit }: { projectId: string; canEdi
           >
             <UploadCloud className="h-8 w-8 text-muted-foreground" aria-hidden />
             <p className="text-sm font-medium">Drop PDF, DOCX, TXT or Markdown files</p>
-            <p className="text-xs text-muted-foreground">Papers are chunked into passages for evidence-grounded writing.</p>
             {m.upload.isPending && <p className="text-xs text-primary">Uploading…</p>}
             <input ref={inputRef} type="file" accept={ACCEPT} multiple hidden onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
-          </div>
-          <div className="space-y-2 rounded-lg border p-3">
-            <label className="flex items-start gap-2 text-sm">
-              <Checkbox checked={isStyle} onCheckedChange={(c) => { setIsStyle(c === true); if (!c) setConsent(false); }} className="mt-0.5" />
-              <span>
-                <span className="font-medium">This is a style reference</span>
-                <span className="block text-xs text-muted-foreground">Your own previous writing, used only to learn your voice (sentence length, terminology) for this project.</span>
-              </span>
-            </label>
-            {isStyle && (
-              <label className="ml-6 flex items-start gap-2 rounded-md bg-warning/10 p-2 text-sm">
-                <Checkbox checked={consent} onCheckedChange={(c) => setConsent(c === true)} className="mt-0.5" aria-required />
-                <span className="text-xs">
-                  I confirm I am the author of this text (or have the right to use it) and consent to it being analysed to build
-                  a voice profile for this project. It will not be used to train models.
-                </span>
-              </label>
-            )}
           </div>
         </>
       )}
@@ -97,7 +104,7 @@ export function UploadsPanel({ projectId, canEdit }: { projectId: string; canEdi
                   {d.error && <span className="text-destructive"> · {d.error}</span>}
                 </p>
               </div>
-              {d.is_style_reference && <Badge variant="accent">Style reference</Badge>}
+              <Badge variant="accent">{purposes[d.purpose]}</Badge>
               <span className="flex items-center gap-1.5 text-xs"><StatusDot status={d.status} /> {humanize(d.status)}</span>
               {canEdit && (
                 <div className="flex gap-1">

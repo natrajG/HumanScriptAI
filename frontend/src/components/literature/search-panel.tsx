@@ -6,34 +6,44 @@ import { z } from "zod";
 import { AlertTriangle, Check, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 import { useSearch, useSourceMutations } from "@/lib/api/research";
-import type { PaperRecord, SearchProvider } from "@/lib/types";
-import { SEARCH_PROVIDERS } from "@/lib/providers-list";
+import type { PaperRecord } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
+import { SearchScope, useSearchScope } from "./search-scope";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/common/empty-state";
 import { ExternalLinks, authorLine } from "./external-links";
 
 const schema = z.object({ query: z.string().trim().min(3, "At least 3 characters").max(300) });
 
-export function SearchPanel({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
+export function SearchPanel({ projectId, canEdit, citation }: {
+  projectId: string; canEdit: boolean;
+  citation?: {
+    selection: () => string;
+    onSearch: () => void;
+    onCite: (paper: PaperRecord) => void;
+    pending: boolean;
+  };
+}) {
   const search = useSearch(projectId);
   const { add } = useSourceMutations(projectId);
-  const [providers, setProviders] = useState<SearchProvider[]>(["openalex", "crossref", "arxiv"]);
+  const scope = useSearchScope();
   const [limit, setLimit] = useState(8);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const form = useForm<{ query: string }>({ resolver: zodResolver(schema), defaultValues: { query: "" } });
 
   const submit = form.handleSubmit(({ query }) => {
     setAdded(new Set());
-    search.mutate({ query, providers, limit });
+    if (!scope.error && Number.isInteger(limit)) {
+      citation?.onSearch();
+      search.mutate({ query, ...scope.params, limit });
+    }
   });
 
-  const keyOf = (r: PaperRecord) => r.doi ?? r.external_id ?? `${r.provider}:${r.title}`;
+  const keyOf = (r: PaperRecord) => r.source_id ?? r.doi ?? `${r.provider}:${r.external_id ?? r.title}`;
   const addRecord = (r: PaperRecord) => {
-    const { in_library: _ignored, ...rest } = r;
+    const { in_library: _ignored, source_id: _id, ...rest } = r;
     add.mutate(rest, {
       onSuccess: () => {
         setAdded((s) => new Set(s).add(keyOf(r)));
@@ -42,36 +52,42 @@ export function SearchPanel({ projectId, canEdit }: { projectId: string; canEdit
     });
   };
 
-  const errors = search.data?.errors;
-  const errorEntries = errors && !Array.isArray(errors) ? Object.entries(errors) : (errors as string[] | undefined)?.map((e, i) => [String(i), e] as const) ?? [];
+  const errorEntries = Object.entries(search.data?.errors ?? {});
 
   return (
     <div className="space-y-4">
       <form onSubmit={submit} className="space-y-3" role="search" noValidate>
+        {citation && <>
+          <Button type="button" size="sm" variant="outline" onClick={() => {
+            const text = citation.selection().trim();
+            if (!text) return toast.info("Select text in the editor first.");
+            form.setValue("query", text.slice(0, 300), { shouldValidate: true });
+            if (text.length > 300) toast.info("Using the first 300 characters. Review before searching.");
+          }}>Use selected text</Button>
+          <p className="text-xs text-muted-foreground">Search sends your query to the selected providers unless you choose project sources only. Citations go at the cursor or after the selection captured when you search.</p>
+        </>}
         <div className="flex gap-2">
           <div className="flex-1">
             <Input aria-label="Search scholarly literature" placeholder="Search papers, e.g. “contrastive learning medical imaging”" {...form.register("query")} aria-invalid={!!form.formState.errors.query} />
             {form.formState.errors.query && <p role="alert" className="mt-1 text-xs text-destructive">{form.formState.errors.query.message}</p>}
           </div>
-          <Button type="submit" loading={search.isPending} disabled={providers.length === 0}><Search /> Search</Button>
+          <Button type="submit" loading={search.isPending} disabled={citation?.pending || !!scope.error || !Number.isInteger(limit)}><Search /> Search</Button>
         </div>
-        <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <legend className="sr-only">Providers</legend>
-          {SEARCH_PROVIDERS.map((p) => (
-            <label key={p.value} className="flex items-center gap-1.5 text-sm">
-              <Checkbox
-                checked={providers.includes(p.value)}
-                onCheckedChange={(c) => setProviders((prev) => (c ? [...prev, p.value] : prev.filter((x) => x !== p.value)))}
-              />
-              {p.label}
-            </label>
-          ))}
-          <label className="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
-            Per provider
+        <SearchScope scope={scope} />
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
+            {scope.library ? "Library results" : "Per provider"}
             <Input type="number" min={1} max={25} value={limit} onChange={(e) => setLimit(Math.max(1, Math.min(25, +e.target.value || 1)))} className="h-8 w-16" />
           </label>
-        </fieldset>
       </form>
+      {search.data && search.variables && (
+        <p className="text-sm">Results for “{search.variables.query}” · {search.variables.library_only ? "Project library" : search.variables.providers?.join(", ")} · {search.variables.year_from ?? "Any"}–{search.variables.year_to ?? "Any"}</p>
+      )}
+      {!!search.data?.undated.length && (
+        <details className="text-sm">
+          <summary>Excluded: publication year unknown ({search.data.undated.length})</summary>
+          <ul>{search.data.undated.map((r) => <li key={keyOf(r)}>{r.title} · {r.provider}</li>)}</ul>
+        </details>
+      )}
 
       {errorEntries.length > 0 && (
         <div role="status" className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">
@@ -81,7 +97,7 @@ export function SearchPanel({ projectId, canEdit }: { projectId: string; canEdit
       )}
 
       {search.isPending && <div className="space-y-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-24" />)}</div>}
-      {search.data && search.data.records.length === 0 && <EmptyState icon={Search} title="No results" description="Try broader terms or more providers." />}
+      {search.data && search.data.records.length === 0 && <EmptyState icon={Search} title="No matching results" description="Check your search terms, year range and source selection." />}
       {search.data && search.data.records.length > 0 && (
         <ul className="space-y-2" aria-label="Search results">
           {search.data.records.map((r) => {
@@ -95,13 +111,16 @@ export function SearchPanel({ projectId, canEdit }: { projectId: string; canEdit
                       {authorLine(r.authors)} · {r.year ?? "n.d."}{r.venue ? ` · ${r.venue}` : ""}
                       {r.citation_count != null ? ` · ${r.citation_count} citations` : ""}
                     </p>
-                    {r.abstract && <p className="line-clamp-2 text-sm text-muted-foreground">{r.abstract}</p>}
+                    {citation ? <details className="text-sm text-muted-foreground">
+                      <summary>Abstract</summary>{r.abstract || "No abstract available."}
+                    </details> : r.abstract && <p className="line-clamp-2 text-sm text-muted-foreground">{r.abstract}</p>}
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="outline">{r.provider}</Badge>
                       <ExternalLinks doi={r.doi} url={r.url} pdfUrl={r.pdf_url} />
                     </div>
                   </div>
-                  <Button
+                  {citation ? <Button size="sm" disabled={!canEdit || citation.pending}
+                    onClick={() => citation.onCite(r)}>{inLib ? "Cite" : "Add & cite"}</Button> : <Button
                     size="sm"
                     variant={inLib ? "secondary" : "outline"}
                     disabled={inLib || !canEdit || add.isPending}
@@ -109,7 +128,7 @@ export function SearchPanel({ projectId, canEdit }: { projectId: string; canEdit
                     aria-label={inLib ? "Already in library" : `Add “${r.title}” to library`}
                   >
                     {inLib ? <><Check /> In library</> : <><Plus /> Add</>}
-                  </Button>
+                  </Button>}
                 </div>
               </li>
             );

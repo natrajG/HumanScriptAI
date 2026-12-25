@@ -16,6 +16,9 @@ if [ ! -f /swapfile ]; then
   echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
+mkdir -p /srv/caddy-sites
+docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
+
 COMPOSE="docker compose -f docker-compose.yml -f docker-compose.gcp.yml"
 $COMPOSE build
 $COMPOSE up -d --no-build --remove-orphans

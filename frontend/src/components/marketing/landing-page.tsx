@@ -118,26 +118,26 @@ export function LandingPage() {
 
       <section className="mx-auto grid max-w-6xl gap-8 px-4 py-10 lg:grid-cols-2 lg:items-center">
         <div className="space-y-4">
-          <Badge variant="secondary">Research intelligently. Write naturally. Publish confidently.</Badge>
-          <h1 className="font-serif text-4xl font-semibold leading-tight">Rewrite your research paper into natural, human-sounding academic text</h1>
+          <Badge variant="secondary">For researchers and PhD scholars</Badge>
+          <h1 className="font-serif text-4xl font-semibold leading-tight">Write your thesis or research paper, chapter by chapter</h1>
           <p className="text-muted-foreground">
-            Upload your paper (PDF, TXT or MD). HumanScriptAI splits it into its sections, rewrites every section while
-            keeping your citations, numbers and references intact, shows the original and rewritten text side by side,
-            and gives you the complete rewritten paper as DOCX, PDF or TXT.
+            Start with a topic or import a draft. Organize sources, choose which suggestions to apply,
+            and review the evidence behind each claim. Already have a paper? Compare a rewrite with your original side by side.
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button asChild size="lg"><Link href="/rewrite">Rewrite my paper</Link></Button>
+            <Button asChild size="lg"><Link href="/projects/new">Start a paper or thesis</Link></Button>
+            <Button asChild variant="outline" size="lg"><Link href="/rewrite">Rewrite my paper</Link></Button>
             <Button asChild variant="outline" size="lg"><Link href="/demo">Watch demo video</Link></Button>
             <Button asChild variant="ghost" size="lg"><Link href="/walkthrough">How it works</Link></Button>
           </div>
         </div>
         <Card className="overflow-hidden">
           <CardHeader className="pb-3">
-            <CardTitle>Demo: full product walkthrough</CardTitle>
-            <CardDescription>A narrated screen recording covering the whole product—dashboard, new paper, literature, writing, quality, export, rewrite, and assess. No sign-in needed to watch.</CardDescription>
+            <CardTitle>See a thesis take shape</CardTitle>
+            <CardDescription>Watch a narrated example with fictional research and simulated provider responses. No sign-in required.</CardDescription>
           </CardHeader>
           <CardContent>
-            <video src="/demo/rewrite-demo.mp4" poster="/demo/rewrite-demo-poster.png" controls playsInline preload="metadata"
+            <video src="/demo/rewrite-demo.mp4?v=2" poster="/demo/rewrite-demo-poster.png?v=2" controls playsInline preload="metadata"
               className="w-full rounded-md border bg-black" />
           </CardContent>
         </Card>
@@ -161,10 +161,10 @@ export function LandingPage() {
           </Card>
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-base"><PenLine className="h-4 w-4 text-primary" /> New Research Paper</CardTitle>
+              <CardTitle className="flex items-center gap-2 text-base"><PenLine className="h-4 w-4 text-primary" /> Paper or thesis</CardTitle>
             </CardHeader>
             <CardContent className="text-sm text-muted-foreground">
-              Discover literature (PubMed, arXiv, OpenAlex, Crossref, Semantic Scholar), outline, draft with verified DOIs, and export to IEEE, ACM, Springer, Elsevier, or APA.
+              Search scholarly indexes or work from your library. Review an outline, draft chapters and link citations to project references.
             </CardContent>
           </Card>
           <Card>
@@ -172,7 +172,7 @@ export function LandingPage() {
               <CardTitle className="flex items-center gap-2 text-base"><Sparkles className="h-4 w-4 text-primary" /> Paragraph Humanizer</CardTitle>
             </CardHeader>
             <CardContent className="text-sm text-muted-foreground">
-              Refine pasted passages or editor sections for clarity, flow, concision, and sentence variety while keeping citations and numbers intact.
+              Refine a passage for clarity and flow. Compare the proposed wording, numbers and citations before applying it.
             </CardContent>
           </Card>
           <Card>
@@ -180,7 +180,7 @@ export function LandingPage() {
               <CardTitle className="flex items-center gap-2 text-base"><ClipboardCheck className="h-4 w-4 text-primary" /> Assess Document</CardTitle>
             </CardHeader>
             <CardContent className="text-sm text-muted-foreground">
-              Run separate experimental writing-indicator and academic-quality checklist reports with downloadable PDF, DOCX, and JSON summaries.
+              Check writing patterns and academic quality. In projects, compare exact wording with up to ten selected evidence files, not the web.
             </CardContent>
           </Card>
         </div>
@@ -188,6 +188,12 @@ export function LandingPage() {
 
       <section className="mx-auto max-w-6xl space-y-6 px-4 pb-12">
         <div className="space-y-1">
+          <h2 className="font-serif text-3xl font-semibold">From thesis plan to a shareable draft</h2>
+          <ol className="grid gap-4 py-3 text-sm sm:grid-cols-3">
+            <li><strong>1. Plan your chapters.</strong> Start without an institution or confirm selected guidelines for planning. Preview imported sections before adding them.</li>
+            <li><strong>2. Explain your work.</strong> Add tables, figures and editable flow diagrams. Keep earlier versions and check cross-references as chapters move.</li>
+            <li><strong>3. Share a revision.</strong> Check review coverage and open comments. Preview and freeze a ZIP with the manuscript, bibliography and checklist. Later edits leave it unchanged.</li>
+          </ol>
           <h2 className="font-serif text-3xl font-semibold">Who can use HumanScriptAI</h2>
           <p className="text-sm text-muted-foreground">
             Built for PhD scholars, researchers, faculty, and graduate students working on English academic papers across disciplines.
@@ -229,7 +235,7 @@ export function LandingPage() {
         </div>
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <ShieldCheck className="h-4 w-4 shrink-0 text-primary" />
-          Authors supply and verify all data, methods, figures, and scientific claims. HumanScriptAI never fabricates citations or guarantees third-party detector outcomes.
+          Verify every source, claim and figure. Local overlap is not a plagiarism verdict, and a completed checklist does not certify submission readiness.
         </p>
       </section>
 

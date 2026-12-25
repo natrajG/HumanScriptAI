@@ -8,7 +8,7 @@ const serif = Source_Serif_4({ subsets: ["latin"], variable: "--font-serif", dis
 
 export const metadata: Metadata = {
   title: { default: "HumanScriptAI", template: "%s · HumanScriptAI" },
-  description: "AI-assisted academic research and conference-paper development with verified citations and full AI transparency.",
+  description: "Plan a thesis, draft chapters, review citations and export a saved manuscript. Or rewrite an existing paper with side-by-side comparisons.",
   icons: { icon: "/brand/humanscriptai-mark.svg" },
 };
 

@@ -19,6 +19,7 @@ class Inline:
     italic: bool = False
     code: bool = False
     cite: list[str] | None = None  # cite keys
+    xref: str | None = None
 
 
 @dataclass
@@ -27,6 +28,7 @@ class Block:
     level: int = 0
     inlines: list[Inline] = field(default_factory=list)
     items: list[list[Inline]] = field(default_factory=list)
+    asset: str | None = None
 
 
 class _Parser(HTMLParser):
@@ -49,7 +51,14 @@ class _Parser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+        if tag == "figure" and a.get("data-asset"):
+            self.cur = None
+            self.blocks.append(Block("asset", asset=a["data-asset"]))
+        elif tag == "span" and a.get("data-xref"):
+            self._ensure()
+            self.cur.append(Inline("[Cross-reference]", xref=a["data-xref"]))
+            self.cite_depth += 1
+        elif tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
             self.cur = []
             self.blocks.append(Block("h", level=int(tag[1]), inlines=self.cur))
         elif tag == "p":
@@ -130,7 +139,7 @@ def parse_html(html: str) -> list[Block]:
             b.items = [it for it in b.items if any(i.text.strip() or i.cite for i in it)]
             if b.items:
                 out.append(b)
-        elif any(i.text.strip() or i.cite for i in b.inlines):
+        elif b.asset or any(i.text.strip() or i.cite for i in b.inlines):
             out.append(b)
     return out
 
@@ -143,7 +152,9 @@ def html_to_text(html: str) -> str:
     """Plain text used for metrics/search. Paragraphs separated by blank lines; cites as [@key]."""
     parts = []
     for b in parse_html(html):
-        if b.kind in ("ul", "ol"):
+        if b.asset:
+            parts.append("[Figure or table]")
+        elif b.kind in ("ul", "ol"):
             parts.extend(inline_plain(it) for it in b.items)
         else:
             parts.append(inline_plain(b.inlines))

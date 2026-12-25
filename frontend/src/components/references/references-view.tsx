@@ -1,4 +1,5 @@
 "use client";
+import { useSearchParams } from "next/navigation";
 import { Download, Merge, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useProjectId } from "@/hooks/use-project-id";
@@ -19,6 +20,9 @@ import { EvidenceMap } from "./evidence-map";
 
 export function ReferencesView() {
   const id = useProjectId();
+  const search = useSearchParams();
+  const claim = search.get("claim") ?? undefined;
+  const cite = search.get("cite") ?? "";
   const { canEdit } = useProjectPermissions(id);
   const { data: project } = useProject(id);
   const { dedupe } = useReferenceMutations(id);
@@ -62,13 +66,13 @@ export function ReferencesView() {
         }
       />
       {verify.runId && <RunProgress runId={verify.runId} onDone={verify.onDone} />}
-      <Tabs defaultValue="refs">
+      <Tabs key={`${claim}:${cite}`} defaultValue={claim ? "evidence" : "refs"}>
         <TabsList>
           <TabsTrigger value="refs">References</TabsTrigger>
           <TabsTrigger value="evidence">Evidence map</TabsTrigger>
         </TabsList>
-        <TabsContent value="refs" className="mt-4"><ReferencesTable projectId={id} canEdit={canEdit} /></TabsContent>
-        <TabsContent value="evidence" className="mt-4"><EvidenceMap projectId={id} canEdit={canEdit} /></TabsContent>
+        <TabsContent value="refs" className="mt-4"><ReferencesTable projectId={id} canEdit={canEdit} initialQuery={cite} /></TabsContent>
+        <TabsContent value="evidence" className="mt-4"><EvidenceMap projectId={id} canEdit={canEdit} claimId={claim} /></TabsContent>
       </Tabs>
     </PageContainer>
   );

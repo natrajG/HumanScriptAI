@@ -2,16 +2,52 @@
 import { useMemo, useState } from "react";
 import { ExternalLink, Lightbulb, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
-import { useReferences } from "@/lib/api/references";
+import { useQuery } from "@tanstack/react-query";
+import { referencesApi, useReferences } from "@/lib/api/references";
+import { CITATION_STYLES } from "@/lib/options";
 import { useCitationSuggestions } from "@/lib/api/ai";
-import type { CitationSuggestion } from "@/lib/types";
+import type { CitationStyle, CitationSuggestion, ReferenceOut } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { findTextRange } from "@/components/editor/text-convert";
-import { doiUrl } from "@/lib/utils";
+import { doiUrl, downloadBlob } from "@/lib/utils";
+import { CitationSearch, citationTarget } from "./citation-search";
 import { filterReferences, ReferenceRow } from "./citation-picker";
 import { useSectionEditorContext } from "./workspace-context";
+
+function ReferenceFormats({ reference }: { reference: ReferenceOut }) {
+  const [style, setStyle] = useState<CitationStyle | "bibtex">("apa");
+  const formats = useQuery({
+    queryKey: ["reference-formats", reference.id, reference.formatted],
+    queryFn: () => referencesApi.formats(reference.id),
+  });
+  const text = formats.data?.[style];
+  if (formats.isError) return <p role="alert">Could not load reference formats.</p>;
+  if (!text) return <p>Loading formats…</p>;
+  return (
+    <div className="space-y-2 rounded border p-2 text-xs">
+      <select aria-label="Reference format" className="bg-background" value={style}
+        onChange={(e) => setStyle(e.target.value as CitationStyle | "bibtex")}>
+        {CITATION_STYLES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        <option value="bibtex">BibTeX</option>
+      </select>
+      <p className="whitespace-pre-wrap break-words">{text}</p>
+      <Button size="sm" variant="outline" onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast.success("Reference copied");
+        } catch {
+          toast.error("Clipboard unavailable. Select and copy the preview instead.");
+        }
+      }}>Copy</Button>
+      <Button size="sm" variant="ghost" onClick={() => downloadBlob(
+        new Blob([text], { type: "text/plain;charset=utf-8" }),
+        `${reference.cite_key}.${style === "bibtex" ? "bib" : "md"}`,
+      )}>Download</Button>
+    </div>
+  );
+}
 
 export function CitationsTab() {
   const ctl = useSectionEditorContext();
@@ -19,6 +55,7 @@ export function CitationsTab() {
   const refs = useReferences(section.project_id);
   const suggest = useCitationSuggestions(section.project_id);
   const [q, setQ] = useState("");
+  const [preview, setPreview] = useState<string>();
   const list = useMemo(() => filterReferences(refs.data ?? [], q), [refs.data, q]);
 
   const insertAtSentence = (s: CitationSuggestion) => {
@@ -36,6 +73,7 @@ export function CitationsTab() {
 
   return (
     <div className="space-y-5">
+      {canEdit && <CitationSearch />}
       <section>
         <h3 className="mb-2 text-sm font-semibold">Insert from references</h3>
         <p className="mb-2 text-xs text-muted-foreground">Place the cursor in the editor, then pick a reference.</p>
@@ -50,7 +88,13 @@ export function CitationsTab() {
         ) : (
           <div className="max-h-72 space-y-0.5 overflow-y-auto">
             {list.map((r) => (
-              <ReferenceRow key={r.id} r={r} disabled={!canEdit} onInsert={(x) => editor?.chain().focus().insertCitation([x.cite_key]).run()} />
+              <div key={r.id}>
+                <ReferenceRow r={r} disabled={!canEdit || !editor || ctl.status === "conflict"}
+                  onInsert={(x) => { if (editor) citationTarget(editor)(x.cite_key); }} />
+                <Button size="sm" variant="link" aria-expanded={preview === r.id}
+                  onClick={() => setPreview(preview === r.id ? undefined : r.id)}>Copy or download reference</Button>
+                {preview === r.id && <ReferenceFormats reference={r} />}
+              </div>
             ))}
           </div>
         )}

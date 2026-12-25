@@ -2,6 +2,7 @@ import io
 import zipfile
 
 from docx import Document
+from pypdf import PdfReader
 
 from app.services.export.exporters import (
     AuthorInfo,
@@ -30,9 +31,63 @@ def make_doc(template="ieee", style="ieee"):
     )
 
 
+def test_thesis_docx_keeps_all_100000_body_words_and_title_details():
+    doc = make_doc("thesis")
+    doc.thesis_profile = {"degree": "PhD", "supervisors": "A. Example"}
+    doc.sections = [SectionDoc(f"chapter{i}", f"Chapter {i}", "<p>" + "evidence " * 10_000 + "</p>")
+                    for i in range(10)]
+    output = Document(io.BytesIO(to_docx(doc)))
+    text = "\n".join(p.text for p in output.paragraphs)
+    assert text.count("evidence ") == 100_000
+    assert text.index("PhD") < text.index("Contents") < text.index("Chapter 0") < text.index("Chapter 9")
+    assert "Supervisors: A. Example" in text and "ada@example.org" not in text
+    assert "TOC " in output.element.xml
+
+
+def test_thesis_renderers_share_front_matter_citations_and_appendices():
+    doc = PaperDoc(
+        title="An archive study", authors=[], abstract_title="Summary", abstract_html="<p>Research scope.</p>",
+        keywords=["History"], template_key="thesis", citation_style="ieee",
+        sections=[
+            SectionDoc("thesis_acknowledgements", "Thanks", "<p>With gratitude.</p>"),
+            SectionDoc("thesis_rights", "Permissions", "<p>Rights statement.</p>"),
+            SectionDoc("thesis_figures", "Figures", "<p>Map of sites</p>"),
+            SectionDoc("introduction", "Introduction", "<p>Text</p>", "1"),
+            SectionDoc("records", "Records", "<p>Survey results.</p>", "1.1"),
+            SectionDoc("thesis_appendices", "Appendix A", '<p>Notes <span data-cite="notes">[1]</span></p>'),
+        ],
+        references_title="Bibliography", references_html='<p>Catalogue <span data-cite="cat">[2]</span></p>',
+        references=[Ref(cite_key="notes", title="Archive notes"), Ref(cite_key="cat", title="Archive index")],
+    )
+    output = Document(io.BytesIO(to_docx(doc)))
+    assert output.sections[0].different_first_page_header_footer
+    assert "PAGE" in output.sections[0].footer._element.xml
+    pages = [p.extract_text() for p in PdfReader(io.BytesIO(to_pdf(doc))).pages]
+    contents = next(page for page in pages if "Contents" in page)
+    assert "1.1 Records" in contents and "Appendix A" in contents
+    assert pages[-1].startswith(f"{len(pages)}\nAppendix A")
+    pdf = "\n".join("Contents" if page == contents else page for page in pages)
+    tex = zipfile.ZipFile(io.BytesIO(to_latex_zip(doc))).read("main.tex").decode()
+    assert r"\section*{1.1 Records}\addcontentsline{toc}{section}{1.1 Records}" in tex
+    for text in (to_markdown(doc).decode(), "\n".join(p.text for p in output.paragraphs),
+                 pdf, tex.replace(r"\tableofcontents", "Contents")):
+        labels = ["Permissions", "Summary", "Research scope.", "Keywords", "Thanks", "Contents",
+                  "Figures", "Map of sites", "1 Introduction", "1.1 Records", "Bibliography", "Catalogue [1]",
+                  "Archive index", "Archive notes", "Appendix A", "Notes [2]"]
+        offsets = [text.index(label) for label in labels]
+        assert offsets == sorted(offsets)
+        assert text.count("Keywords") == text.count("Research scope.") == 1
+    assert doc.marker(["cat", "missing"]) == "[1, ?]"
+
+
 def test_markdown():
     md = to_markdown(make_doc()).decode()
     assert "# Measuring Citation Faithfulness" in md and "[1]" in md and "References" in md
+
+
+def test_general_manuscript_latex_uses_selected_style():
+    bundle = zipfile.ZipFile(io.BytesIO(to_latex_zip(make_doc("general", "apa"))))
+    assert b"\\bibliographystyle{apalike}" in bundle.read("main.tex")
 
 
 def test_latex_escapes_and_cites():

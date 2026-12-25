@@ -1,5 +1,75 @@
 import { expect, test } from "@playwright/test";
 
+test("inspect local overlap, exclude a source and download a separate rerun", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const email = process.env.E2E_EMAIL;
+  const password = process.env.E2E_PASSWORD;
+  test.skip(!email || !password, "Set E2E_EMAIL and E2E_PASSWORD for an existing test account");
+  const login = await request.post("/api/v1/auth/login", { data: { email, password } });
+  expect(login.ok()).toBeTruthy();
+  const headers = { Authorization: `Bearer ${(await login.json()).access_token}` };
+  const created = await request.post("/api/v1/projects", { headers, data: {
+    title: `Local comparison ${Date.now()}`, domain: "Testing", topic: "Synthetic source overlap example.",
+  } });
+  expect(created.ok()).toBeTruthy();
+  const { id } = await created.json();
+  const project = `/api/v1/projects/${id}`;
+  try {
+    const words = "one two three four five six seven eight nine ten eleven twelve".split(" ");
+    for (const [name, text] of [["first.txt", words.slice(0, 9).join(" ")], ["second.txt", words.slice(4).join(" ")]]) {
+      expect((await request.post(`${project}/documents`, { headers, multipart: {
+        file: { name, mimeType: "text/plain", buffer: Buffer.from(text) },
+      } })).ok()).toBeTruthy();
+    }
+    await expect.poll(async () => {
+      const docs = await (await request.get(`${project}/documents`, { headers })).json();
+      return docs.filter((d: { status: string }) => d.status === "ready").length;
+    }, { timeout: 30_000 }).toBe(2);
+    const ready = page.waitForResponse(r => r.url().endsWith("/api/v1/auth/providers"));
+    await page.goto("/login");
+    await ready;
+    await page.getByLabel("Email").fill(email!);
+    await page.getByLabel("Password", { exact: true }).fill(password!);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboard/);
+    await page.goto(`/projects/${id}/assessments`);
+    await page.getByLabel("Document text").fill(words.join(" "));
+    await page.getByRole("button", { name: "Preview assessment input" }).click();
+    const check = (name: string) => page.getByRole("checkbox", { name });
+    await check("AI Writing Indicators").uncheck();
+    await check("Academic Quality").uncheck();
+    await check("Local similarity").check();
+    await check("first.txt").check();
+    await check("second.txt").check();
+    const run = async (name: string) => {
+      await check("I reviewed the extracted text").check();
+      const submit = page.getByRole("button", { name, exact: true });
+      await expect(submit).toBeDisabled();
+      await check("I have permission").check();
+      await submit.click();
+    };
+    await run("Run selected assessments");
+    await expect(page.getByText("Local overlap: 100%")).toBeVisible();
+    await page.getByRole("button", { name: /Show passage/ }).first().click();
+    await expect(page.locator("mark")).toHaveCount(1);
+    await check("second.txt").uncheck();
+    await run("Re-run selected assessments");
+    await expect(page.getByText("Local overlap: 75%")).toBeVisible();
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "JSON report" }).click();
+    const stream = await (await download).createReadStream();
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const report = JSON.parse(Buffer.concat(chunks).toString());
+    expect(report.result.matched_words).toBe(9);
+    expect(report.configuration.comparison.excluded_documents).toHaveLength(1);
+    await page.getByLabel("Report run").selectOption({ index: 1 });
+    await expect(page.getByText("Local overlap: 100%")).toBeVisible();
+  } finally {
+    expect((await request.delete(project, { headers })).ok()).toBeTruthy();
+  }
+});
+
 test("assess a saved version independently, navigate findings and export without changing the document", async ({ page, request }) => {
   test.setTimeout(90_000);
   page.setDefaultTimeout(15_000);

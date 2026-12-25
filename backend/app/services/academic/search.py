@@ -81,7 +81,7 @@ def _crossref_record(item: dict) -> PaperRecord:
         for a in item.get("author", [])
     ]
     year = None
-    for key in ("published-print", "published-online", "issued", "created"):
+    for key in ("published-print", "published-online", "issued"):
         parts = (item.get(key) or {}).get("date-parts") or []
         if parts and parts[0] and parts[0][0]:
             year = int(parts[0][0])
@@ -106,10 +106,15 @@ def _crossref_record(item: dict) -> PaperRecord:
     )
 
 
-async def search_crossref(query: str, limit: int = 10) -> list[PaperRecord]:
+async def search_crossref(query: str, limit: int = 10, year_from: int | None = None,
+                          year_to: int | None = None) -> list[PaperRecord]:
+    dates = [f"from-pub-date:{year_from}-01-01"] if year_from else []
+    if year_to:
+        dates.append(f"until-pub-date:{year_to}-12-31")
     async with _client() as c:
         r = await c.get("https://api.crossref.org/works", params={
             "query.bibliographic": query, "rows": limit,
+            **({"filter": ",".join(dates)} if dates else {}),
             "select": "DOI,title,author,issued,published-print,published-online,container-title,abstract,URL,"
                       "is-referenced-by-count,volume,issue,page,publisher,type",
             "mailto": settings.contact_email,
@@ -140,20 +145,27 @@ def _openalex_record(w: dict) -> PaperRecord:
     )
 
 
-async def search_openalex(query: str, limit: int = 10) -> list[PaperRecord]:
+async def search_openalex(query: str, limit: int = 10, year_from: int | None = None,
+                          year_to: int | None = None) -> list[PaperRecord]:
+    dates = [f"from_publication_date:{year_from}-01-01"] if year_from else []
+    if year_to:
+        dates.append(f"to_publication_date:{year_to}-12-31")
     async with _client() as c:
         r = await c.get("https://api.openalex.org/works", params={
             "search": query, "per-page": limit, "mailto": settings.contact_email,
+            **({"filter": ",".join(dates)} if dates else {}),
         })
         r.raise_for_status()
         return [_openalex_record(w) for w in r.json().get("results", []) if w.get("display_name")]
 
 
-async def search_semantic_scholar(query: str, limit: int = 10) -> list[PaperRecord]:
+async def search_semantic_scholar(query: str, limit: int = 10, year_from: int | None = None,
+                                  year_to: int | None = None) -> list[PaperRecord]:
     headers = {"x-api-key": settings.semantic_scholar_api_key} if settings.semantic_scholar_api_key else {}
     async with _client() as c:
         r = await c.get("https://api.semanticscholar.org/graph/v1/paper/search", headers=headers, params={
             "query": query, "limit": limit,
+            **({"year": f"{year_from or ''}-{year_to or ''}"} if year_from or year_to else {}),
             "fields": "title,authors,year,venue,abstract,externalIds,url,citationCount,openAccessPdf",
         })
         r.raise_for_status()
@@ -174,10 +186,14 @@ async def search_semantic_scholar(query: str, limit: int = 10) -> list[PaperReco
 _ATOM = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 
 
-async def search_arxiv(query: str, limit: int = 10) -> list[PaperRecord]:
+async def search_arxiv(query: str, limit: int = 10, year_from: int | None = None,
+                       year_to: int | None = None) -> list[PaperRecord]:
+    term = f"all:{query}"
+    if year_from or year_to:
+        term = f"({term}) AND submittedDate:[{year_from or 1000}01010000 TO {year_to or 9999}12312359]"
     async with _client() as c:
         r = await c.get("https://export.arxiv.org/api/query", params={
-            "search_query": f"all:{query}", "max_results": limit, "sortBy": "relevance",
+            "search_query": term, "max_results": limit, "sortBy": "relevance",
         })
         r.raise_for_status()
     root = ET.fromstring(r.text)
@@ -199,8 +215,11 @@ async def search_arxiv(query: str, limit: int = 10) -> list[PaperRecord]:
     return out
 
 
-async def search_pubmed(query: str, limit: int = 10) -> list[PaperRecord]:
+async def search_pubmed(query: str, limit: int = 10, year_from: int | None = None,
+                        year_to: int | None = None) -> list[PaperRecord]:
     base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+    if year_from or year_to:
+        query = f"({query}) AND ({year_from or 1000}:{year_to or 9999}[dp])"
     async with _client() as c:
         r = await c.get(f"{base}/esearch.fcgi", params={"db": "pubmed", "term": query, "retmax": limit,
                                                         "retmode": "json", "email": settings.contact_email})
@@ -252,34 +271,52 @@ def default_providers_for(domain: str) -> list[str]:
     return providers
 
 
-async def federated_search(query: str, providers: list[str] | None = None, per_provider: int = 8) -> dict:
-    """Query providers concurrently, merge & dedupe by DOI / normalized title. Errors are reported, not hidden."""
-    providers = [p for p in (providers or ["openalex", "crossref", "semantic_scholar"]) if p in SEARCHERS]
+def year_matches(year: int | None, year_from: int | None, year_to: int | None) -> bool:
+    if year is None:
+        return year_from is None and year_to is None
+    return (year_from is None or year >= year_from) and (year_to is None or year <= year_to)
 
+
+async def federated_search(query: str, providers: list[str], per_provider: int = 8,
+                           year_from: int | None = None, year_to: int | None = None) -> dict:
+    """Query providers concurrently, merge & dedupe by DOI / normalized title. Errors are reported, not hidden."""
     async def run(name: str):
-        key = f"search:{name}:{per_provider}:{query.lower()}"
+        key = f"search:{name}:{per_provider}:{year_from}:{year_to}:{query.lower()}"
         try:
-            data = await cached_json(key, 3600, lambda: _as_dicts(SEARCHERS[name](query, per_provider)))
+            data = await cached_json(key, 3600, lambda: _as_dicts(
+                SEARCHERS[name](query, per_provider, year_from, year_to)))
             return name, [PaperRecord(**d) for d in data], None
         except Exception as e:  # noqa: BLE001 - provider failures are surfaced to the user
             log.warning("academic_search_failed", provider=name, error=str(e)[:200])
-            return name, [], str(e)[:200]
+            return name, [], f"Search failed ({type(e).__name__})"
 
     results = await asyncio.gather(*(run(p) for p in providers))
     merged: dict[str, PaperRecord] = {}
+    unknown: dict[str, PaperRecord] = {}
+    counts = {}
     errors: dict[str, str] = {}
     for name, records, err in results:
         if err:
             errors[name] = err
+        counts[name] = {"returned": len(records), "matched": 0, "undated": 0}
         for rec in records:
-            key = rec.doi or normalize_title(rec.title)
+            key = rec.doi or normalize_title(rec.title) or rec.title.strip().casefold()
             if not key:
                 continue
+            if not isinstance(rec.year, int) or not 1000 <= rec.year <= 9999:
+                rec.year = None
+                counts[name]["undated"] += 1
+            if not year_matches(rec.year, year_from, year_to):
+                if rec.year is None:
+                    unknown.setdefault(key, rec)
+                continue
+            counts[name]["matched"] += 1
             if key in merged:
                 merged[key] = merge_records(merged[key], rec)
             else:
                 merged[key] = rec
-    return {"records": list(merged.values()), "errors": errors}
+    return {"records": list(merged.values()), "errors": errors, "counts": counts,
+            "undated": [r for key, r in unknown.items() if key not in merged]}
 
 
 async def _as_dicts(coro) -> list[dict]:

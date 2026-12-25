@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agents.coverage import ordered_sections, run_coverage
 from app.agents.discovery import discovery_graph
 from app.agents.outline import outline_graph
 from app.agents.review import review_graph
@@ -26,15 +26,22 @@ from app.models import (
     ResearchSource,
     SourceChunk,
     SourceDocument,
+    WritingReview,
 )
+from app.schemas.api import DiscoveryInputs, OutlineInputs
 from app.services import storage
-from app.services.academic.search import fetch_by_doi
+from app.services.academic.search import default_providers_for, fetch_by_doi
+from app.services.assets import PLACEMENT, load_visuals
 from app.services.citations.formatting import verify_reference
+from app.services.dispatch import get_dispatcher
 from app.services.documents import chunk_pages, extract_pages, find_doi, guess_title
 from app.services.embeddings import EmbeddingError, embed_texts
 from app.services.export.exporters import EXPORTERS, AuthorInfo, PaperDoc, SectionDoc
 from app.services.export.templates import get_template
+from app.services.outline_inputs import extract_inputs, outline_context
 from app.services.quality.metrics import learn_voice
+from app.services.section_tree import MANUAL_LISTS, UNNUMBERED
+from app.services.submission import check_manuscript
 
 log = get_logger(__name__)
 
@@ -49,10 +56,15 @@ async def process_document(db: AsyncSession, document_id: uuid.UUID) -> None:
         data = await storage.get_bytes(doc.storage_key)
         pages = extract_pages(data, doc.content_type)
         doc.page_count = len(pages)
-        if not any(p.text for p in pages):
+        if not any(p.text.strip() for p in pages):
             raise ValueError("No extractable text (scanned PDF?). OCR is not enabled.")
+        if doc.purpose in ("notes", "guidelines", "draft"):
+            doc.outline_data = extract_inputs(pages, doc.purpose) if doc.purpose != "draft" else None
+            doc.status, doc.error = "ready", None
+            await db.commit()
+            return
         project = await db.get(ResearchProject, doc.project_id)
-        if doc.is_style_reference:
+        if doc.is_style_reference or doc.purpose == "style":
             if doc.style_consent:
                 learned = learn_voice([p.text for p in pages])
                 project.voice_profile = {**(project.voice_profile or {}), "learned": learned,
@@ -61,6 +73,8 @@ async def process_document(db: AsyncSession, document_id: uuid.UUID) -> None:
             doc.status = "ready"
             await db.commit()
             return
+        if doc.purpose != "evidence":
+            raise ValueError("Unknown document purpose")
         if doc.source_id is None:
             doi = find_doi(pages)
             meta = await fetch_by_doi(doi) if doi else None
@@ -85,10 +99,19 @@ async def process_document(db: AsyncSession, document_id: uuid.UUID) -> None:
                 db.add(src)
             await db.flush()
             doc.source_id = src.id
+        else:
+            src = await db.get(ResearchSource, doc.source_id)
+            if src is None or src.project_id != doc.project_id:
+                raise ValueError("Document source unavailable in this project")
         await db.execute(delete(SourceChunk).where(SourceChunk.document_id == doc.id))
         chunks = chunk_pages(pages)
         try:
-            vectors = await embed_texts([c.text for c in chunks])
+            texts = [c.text for c in chunks]
+            if src.embedding is None:
+                texts.append(f"{src.title}. {src.abstract or ''}")
+            vectors = await embed_texts(texts)
+            if src.embedding is None:
+                src.embedding = vectors.pop()
         except EmbeddingError as e:
             log.warning("chunks_without_embeddings", error=str(e))
             vectors = [None] * len(chunks)
@@ -141,12 +164,17 @@ async def verify_project_references(db: AsyncSession, project_id: uuid.UUID, onl
     return {"checked": len(refs), **counts}
 
 
-async def run_workflow(sessionmaker: async_sessionmaker[AsyncSession], run_id: uuid.UUID) -> None:
+async def run_workflow(sessionmaker: async_sessionmaker[AsyncSession], run_id: uuid.UUID) -> bool | None:
     async with sessionmaker() as db:
-        run = await db.get(AgentRun, run_id)
+        run = await db.get(AgentRun, run_id, with_for_update=True)
         if run is None or run.status == "succeeded":
             return  # idempotent
+        coverage = run.workflow == "review" and run.params.get("mode") == "coverage"
+        if coverage and run.status == "failed":
+            return  # retries create a separate report
         if run.status == "running" and run.updated_at > datetime.now(UTC) - timedelta(hours=1):
+            if coverage:
+                return False  # redelivery must wait for the previous worker's lease
             return  # being handled by another worker (stale runs older than 1h are retried)
         run.status = "running"
         run.attempts += 1
@@ -156,18 +184,37 @@ async def run_workflow(sessionmaker: async_sessionmaker[AsyncSession], run_id: u
         cfg = {"configurable": {"deps": deps}, "recursion_limit": 50}
         try:
             if run.workflow == "discovery":
-                out = await discovery_graph.ainvoke({
-                    "queries": run.params.get("queries") or [], "providers": run.params.get("providers") or [],
-                    "per_provider": int(run.params.get("per_provider", 6)),
-                    "max_analyze": int(run.params.get("max_analyze", 12)),
-                }, cfg)
-                result = {"records_found": len(out.get("records", [])),
+                scope = DiscoveryInputs.model_validate(run.params)
+                if scope.providers is None:
+                    scope.providers = [] if scope.library_only else default_providers_for(project.domain)
+                out = await discovery_graph.ainvoke(scope.model_dump(), cfg)
+                result = {"records_found": len(out["source_ids"] if scope.library_only else out["records"]),
+                          "source_ids": out["source_ids"], "synthesis_source_ids": out["matrix"].get("source_ids", []),
+                          "analyzed_source_ids": out["analyzed_source_ids"],
+                          "providers": scope.providers, "library_only": scope.library_only,
+                          "year_from": scope.year_from, "year_to": scope.year_to,
+                          "searches": out.get("searches", []), "undated_count": out["undated_count"],
                           "new_sources": len(out.get("new_source_ids", [])),
                           "analyzed": out.get("analyzed", 0), "gaps": len(out.get("gaps", [])),
                           "search_errors": out.get("search_errors", {}), "queries": out.get("queries", [])}
+                if result["search_errors"]:
+                    await deps.progress("provider_errors", "Failed searches: " + ", ".join(result["search_errors"]))
+                if out.get("searches") and all(len(s["errors"]) == len(scope.providers) for s in out["searches"]):
+                    run.result = result
+                    await db.commit()
+                    raise ValueError("All scholarly providers failed. Retry or search the project library.")
             elif run.workflow == "outline":
-                await outline_graph.ainvoke({}, cfg)
-                result = {"ok": True}
+                inputs = OutlineInputs.model_validate(run.params)
+                context = await outline_context(db, project.id, inputs)
+                out = await outline_graph.ainvoke({"context": context}, cfg)
+                result = {"proposal": out["proposal"]} if project.paper_type == "thesis" else {"ok": True}
+            elif coverage:
+                result = await run_coverage(deps, uuid.UUID(run.result["review_id"]))
+                if result is None:
+                    run.status = "queued"
+                    await db.commit()
+                    await get_dispatcher().workflow(run_id)
+                    return
             elif run.workflow == "review":
                 out = await review_graph.ainvoke({"scores": {}, "details": {}, "issues": []}, cfg)
                 result = {"scores": out.get("scores", {}), "review_id": out.get("details", {}).get("review_id")}
@@ -184,6 +231,11 @@ async def run_workflow(sessionmaker: async_sessionmaker[AsyncSession], run_id: u
             await db.rollback()
             run = await db.get(AgentRun, run_id)
             run.status, run.error, run.finished_at = "failed", str(e)[:2000], datetime.now(UTC)
+            if coverage and run.result.get("review_id"):
+                report = await db.get(WritingReview, uuid.UUID(run.result["review_id"]))
+                if report and report.project_id == run.project_id and report.metrics["status"] == "pending":
+                    report.metrics = {**report.metrics, "status": "interrupted"}
+                    report.summary = "Interrupted. Completed batches saved."
             await db.commit()
             TASKS.labels(task=f"workflow_{run.workflow}", status="failed").inc()
             log.exception("workflow_failed", run_id=str(run_id))
@@ -201,33 +253,91 @@ async def ai_disclosure_text(db: AsyncSession, project_id: uuid.UUID) -> str | N
         names = [s.title for s in (await db.scalars(select(ResearchSection).where(
             ResearchSection.id.in_(sections)))).all()]
     models = sorted({f"{lg.provider}:{lg.model}" for lg in logs if lg.provider != "none"})
-    text = ("The authors used AI assistance provided by the HumanScriptAI platform (models: "
-            f"{', '.join(models)}) for literature screening, structural planning and quality review")
+    tools = f" ({', '.join(models)})" if models else ""
+    text = f"HumanScriptAI recorded AI assistance{tools} during preparation of this manuscript."
     if names:
-        text += f", and to draft or edit text in the following sections: {', '.join(names)}"
-    text += (". All AI-assisted content was reviewed, edited and approved by the authors, who take full "
-             "responsibility for the content of this publication. All references were checked against "
-             "bibliographic databases.")
+        text += f" AI suggestions were accepted or modified in: {', '.join(sorted(names))}."
     return text
 
 
 async def build_paper_doc(db: AsyncSession, project_id: uuid.UUID, include_disclosure: bool = True) -> PaperDoc:
+    doc, _ = await manuscript_snapshot(db, project_id, include_disclosure=include_disclosure)
+    return doc
+
+
+async def manuscript_snapshot(db: AsyncSession, project_id: uuid.UUID, *, include_disclosure: bool = True,
+                              handoff: bool = False) -> tuple[PaperDoc, dict]:
     project = await db.get(ResearchProject, project_id)
-    sections = (await db.scalars(select(ResearchSection).where(ResearchSection.project_id == project_id)
-                                 .order_by(ResearchSection.position))).all()
+    entries = await ordered_sections(db, project)
+    sections = [e.section for e in entries]
     authors = (await db.scalars(select(ProjectAuthor).where(ProjectAuthor.project_id == project_id)
-                                .order_by(ProjectAuthor.position))).all()
-    refs = (await db.scalars(select(Reference).where(Reference.project_id == project_id))).all()
+                                .order_by(ProjectAuthor.position, ProjectAuthor.id))).all()
+    if handoff:
+        authors = [a for a in authors if a.role in ("owner", "editor")]
+    refs_query = select(Reference).where(Reference.project_id == project_id)
+    if project.paper_type == "thesis" or handoff:
+        refs_query = refs_query.order_by(Reference.cite_key)
+    refs = list(await db.scalars(refs_query))
     abstract = next((s for s in sections if s.key == "abstract"), None)
-    body = [SectionDoc(s.key, s.title, s.content_html) for s in sections
-            if s.key not in ("abstract", "keywords", "references") and s.content_text.strip()]
+    bibliography = next((s for s in sections if s.key == "references"), None)
+    thesis = project.paper_type == "thesis"
     tpl = get_template(project.template)
-    return PaperDoc(
+    if thesis != (tpl.key == "thesis"):
+        raise ValueError("Saved manuscript layout does not match the project type")
+    body = [SectionDoc(e.section.key, e.section.title,
+                       e.section.content_html if e.section.content_text.strip() else "", e.number)
+            for e in entries if e.role not in ("abstract", "keywords", "references")
+            and (thesis or e.section.content_text.strip())]
+    warnings = []
+    checks = await check_manuscript(db, project, entries, refs) if thesis or handoff else {}
+    if thesis:
+        if not abstract:
+            warnings.append("No abstract section. Check whether your destination requires one.")
+        if not any(e.role not in UNNUMBERED and e.section.content_text.strip() for e in entries):
+            warnings.append("The thesis has no body text.")
+        empty = [e.title for e in entries if e.role not in ("references", *MANUAL_LISTS)
+                 and not e.section.content_text.strip()]
+        if empty:
+            warnings.append("Sections without their own text: " + ", ".join(empty))
+        unresolved = [e.title for e in entries if any(marker in e.section.content_text.casefold()
+                      for marker in ("[author input needed", "[citation needed", "[figure omitted"))]
+        if unresolved:
+            warnings.append("Resolve author, citation or missing figure placeholders in: " + ", ".join(unresolved))
+        if not refs:
+            warnings.append("No linked bibliography entries. Check citations and add sources in References.")
+        if bibliography and bibliography.content_text.strip():
+            warnings.append("Manual bibliography text precedes generated entries. Check for duplicates and omissions.")
+        if any(s.key in MANUAL_LISTS for s in sections):
+            warnings.append("Check manual text against generated lists. Empty lists are omitted. "
+                            "Supplement lists remain manual.")
+        review = checks["review"]
+        if review and review["stale"]:
+            warnings.append("The latest coverage review is stale. Review the saved manuscript again.")
+        if review and review["status"] != "finished":
+            warnings.append("The latest coverage review is incomplete. Check skipped or unfinished sections.")
+        judgment = checks["judgment"]
+        if judgment and judgment["stale"]:
+            warnings.append("The recorded scientific review is stale. Reassess the current revision.")
+        elif judgment and judgment["outcome"] == "revise":
+            warnings.append("The recorded scientific review requests revision.")
+        rules = [r for r in checks["rules"] if r["status"] not in ("unconfirmed", "unassessed")]
+        if rules:
+            warnings.append("Planning requirements not enforced by export: " +
+                            "; ".join(f"{r['name']}: {r['value']}" for r in rules))
+        if any(s.author_notes and "Unresolved citations:" in s.author_notes for s in sections):
+            warnings.append("Imported citation markers may be plain text. Verify and link them in the editor.")
+    visuals = await load_visuals(db, project_id, {v for s in body for v in PLACEMENT.findall(s.html)})
+    doc = PaperDoc(
         title=project.title, authors=[AuthorInfo(a.name, a.affiliation, a.email) for a in authors],
-        abstract_html=abstract.content_html if abstract else "", keywords=project.keywords or [],
-        sections=body, references=list(refs), template_key=tpl.key, citation_style=project.citation_style,
+        abstract_html=abstract.content_html if abstract and abstract.content_text.strip() else "",
+        abstract_title=abstract.title if thesis and abstract else "Abstract",
+        references_title=bibliography.title if thesis and bibliography else "References",
+        references_html=bibliography.content_html if thesis and bibliography else "", keywords=project.keywords or [],
+        sections=body, references=refs, template_key=tpl.key, citation_style=project.citation_style,
+        thesis_profile=project.thesis_profile, warnings=warnings, visuals=visuals,
         ai_disclosure=await ai_disclosure_text(db, project_id) if include_disclosure else None,
     )
+    return doc, checks
 
 
 async def run_export(db: AsyncSession, export_id: uuid.UUID) -> None:
@@ -239,15 +349,17 @@ async def run_export(db: AsyncSession, export_id: uuid.UUID) -> None:
     try:
         doc = await build_paper_doc(db, exp.project_id)
         if exp.template:
-            doc.template_key = exp.template
-            doc.template = get_template(exp.template)
+            layout = get_template(exp.template)
+            if (doc.template.key == "thesis") != (layout.key == "thesis"):
+                raise ValueError("Export layout does not match the project type")
+            doc.template_key, doc.template = layout.key, layout
         fn, ext, ctype = EXPORTERS[exp.format]
         data = fn(doc)
         safe = "".join(c if c.isalnum() else "_" for c in doc.title)[:60].strip("_") or "paper"
         key = f"exports/{exp.project_id}/{exp.id}.{ext}"
         await storage.put_bytes(key, data, ctype)
         exp.storage_key, exp.filename, exp.status = key, f"{safe}.{ext}", "ready"
-        exp.warnings = doc.warnings + [f"sha256:{hashlib.sha256(data).hexdigest()[:16]}"]
+        exp.warnings = doc.export_warnings(exp.format)
         await db.commit()
         TASKS.labels(task="export", status="success").inc()
     except Exception as e:

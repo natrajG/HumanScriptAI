@@ -26,6 +26,13 @@ export const REFINE_GOALS: { value: RefineGoal; label: string; hint: string }[] 
 
 const COMPARE = ["overall", "readability", "conciseness", "sentence_variation", "transitions", "lexical_diversity", "repetition", "voice_consistency"];
 
+const PRESETS: { label: string; goals: RefineGoal[]; instruction: string }[] = [
+  { label: "Fluency", goals: ["flow", "sentence_variety"], instruction: "Smooth transitions and sentence rhythm." },
+  { label: "Academic tone", goals: ["voice", "terminology"], instruction: "Use a precise academic register without strengthening claims." },
+  { label: "Simplify", goals: ["clarity", "terminology"], instruction: "Simplify sentence structure, retaining technical terms and qualifications." },
+  { label: "Trim", goals: ["concision"], instruction: "Remove repetition, not evidence, caveats or necessary detail." },
+];
+
 function wordCount(text: string): number {
   const t = text.trim();
   return t ? t.split(/\s+/).length : 0;
@@ -39,10 +46,11 @@ export function RefinerTab() {
   const extractRefineText = useExtractRefineText();
   const uploadRef = useRef<HTMLInputElement>(null);
   const [goals, setGoals] = useState<RefineGoal[]>(["clarity", "flow", "sentence_variety"]);
+  const [preset, setPreset] = useState<typeof PRESETS[number] | null>(null);
   const [instructions, setInstructions] = useState("");
   const [mode, setMode] = useState<"editor" | "paste">("editor");
   const [pastedText, setPastedText] = useState("");
-  const [result, setResult] = useState<{ out: RefineOut; selection: EditorSelection | null; input: string } | null>(null);
+  const [result, setResult] = useState<{ out: RefineOut; selection: EditorSelection | null; expectedText: string } | null>(null);
   const [accepting, setAccepting] = useState(false);
 
   const runRefine = () => {
@@ -60,9 +68,15 @@ export function RefinerTab() {
       toast.info("Choose at least one goal.");
       return;
     }
+    const prompt = [preset?.instruction, instructions.trim()].filter(Boolean).join("\n");
+    if (prompt.length > 1000) {
+      toast.error("Shorten your instructions to fit the 1,000 character limit including the preset.");
+      return;
+    }
+    const expectedText = selection?.text ?? ctl.getText();
     refine.mutate(
-      { text, project_id: section.project_id, goals, instructions: instructions.trim() || null },
-      { onSuccess: (out) => setResult({ out, selection, input: text }) },
+      { text, project_id: section.project_id, goals, instructions: prompt || null },
+      { onSuccess: (out) => setResult({ out, selection, expectedText }) },
     );
   };
 
@@ -74,7 +88,7 @@ export function RefinerTab() {
       changeSource: "ai_edit",
       aiLogId: result.out.ai_log_id,
       range: result.selection ? { from: result.selection.from, to: result.selection.to } : undefined,
-      expectedText: result.selection?.text,
+      expectedText: result.expectedText,
       summary: "Accepted Academic Refiner revision",
     });
     setAccepting(false);
@@ -98,6 +112,15 @@ export function RefinerTab() {
           citations. Every revision is shown as a diff, measured, and logged for AI-use disclosure.
         </p>
       </div>
+      <div className="grid grid-cols-2 gap-2" role="group" aria-label="Editing presets">
+        {PRESETS.map((item) => (
+          <Button key={item.label} type="button" size="sm" variant={preset === item ? "default" : "outline"}
+            aria-pressed={preset === item} title={item.instruction}
+            onClick={() => { setPreset(item); setGoals(item.goals); }}>
+            {item.label}
+          </Button>
+        ))}
+      </div>
       <fieldset>
         <legend className="mb-2 text-sm font-medium">Goals</legend>
         <div className="grid grid-cols-2 gap-2">
@@ -108,7 +131,10 @@ export function RefinerTab() {
                 <Checkbox
                   id={id}
                   checked={goals.includes(g.value)}
-                      onCheckedChange={(c) => setGoals((prev) => (c ? Array.from(new Set([...prev, g.value])) : prev.filter((x) => x !== g.value)))}
+                  onCheckedChange={(c) => {
+                    setPreset(null);
+                    setGoals((prev) => c ? [...prev, g.value] : prev.filter((x) => x !== g.value));
+                  }}
                 />
                 <Label htmlFor={id} className="text-sm font-normal leading-tight" title={g.hint}>{g.label}</Label>
               </div>

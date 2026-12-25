@@ -11,11 +11,11 @@ import { researchApi } from "@/lib/api/research";
 import { useTemplates } from "@/lib/api/output";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useAuthStore } from "@/stores/auth";
-import { projectSchema, toAuthorIn, type ProjectFormValues } from "@/lib/validation";
+import { projectSchema, projectWordLimit, toAuthorIn, type ProjectFormValues } from "@/lib/validation";
 import {
   AUTHOR_ROLES, CITATION_STYLES, FORMALITY, PAPER_TYPES, PARAGRAPH_LENGTH, PERSON, SENTENCE_COMPLEXITY, TECH_DEPTH,
 } from "@/lib/options";
-import type { ProjectCreate, TemplateKey } from "@/lib/types";
+import type { ProjectCreate } from "@/lib/types";
 import { PageContainer, PageHeader } from "@/components/common/page-header";
 import { Field } from "@/components/common/field";
 import { SelectField } from "@/components/common/select-field";
@@ -31,8 +31,8 @@ import { Badge } from "@/components/ui/badge";
 import { cn, formatNumber, humanize } from "@/lib/utils";
 
 const STEPS: { title: string; description: string; fields: FieldPath<ProjectFormValues>[] }[] = [
-  { title: "Paper basics", description: "What is the paper about?", fields: ["title", "domain", "topic", "venue", "paper_type"] },
-  { title: "Venue format", description: "Length, template and citation style.", fields: ["target_word_count", "citation_style", "template"] },
+  { title: "Project basics", description: "Choose a document type and describe your research.", fields: ["title", "domain", "topic", "venue", "paper_type", "thesis_profile"] },
+  { title: "Format", description: "Length, template and citation style.", fields: ["target_word_count", "citation_style", "template"] },
   { title: "Research goals", description: "Objectives, research questions and keywords guide discovery and outlining.", fields: ["objectives", "research_questions", "keywords"] },
   { title: "Authors", description: "You are added as owner automatically. Add co-authors here.", fields: ["authors"] },
   { title: "Voice & AI", description: "How the paper should sound, and which models may be used.", fields: ["voice", "allow_paid_models"] },
@@ -70,7 +70,7 @@ export function NewProjectWizard() {
     mode: "onTouched",
     defaultValues: {
       title: "", domain: "", topic: "", venue: "", paper_type: "conference",
-      target_word_count: 6000, citation_style: "ieee", template: "ieee",
+      target_word_count: 6000, citation_style: "ieee", template: "general",
       objectives: [], research_questions: [], keywords: [], authors: [],
       voice: {
         formality: "formal", technical_depth: "intermediate", sentence_complexity: "moderate",
@@ -83,6 +83,8 @@ export function NewProjectWizard() {
   const { register, control, formState: { errors }, watch, setValue, trigger } = form;
   const authors = useFieldArray({ control, name: "authors" });
   const values = watch();
+  const thesis = values.paper_type === "thesis";
+  const wordLimit = projectWordLimit(values.paper_type);
   const selectedTemplate = templates.data?.find((t) => t.key === values.template);
 
   const next = async () => {
@@ -96,7 +98,8 @@ export function NewProjectWizard() {
         title: v.title.trim(),
         domain: v.domain.trim(),
         topic: v.topic.trim(),
-        venue: v.venue.trim() || null,
+        venue: thesis ? null : v.venue.trim() || null,
+        thesis_profile: thesis ? v.thesis_profile : undefined,
         paper_type: v.paper_type,
         target_word_count: v.target_word_count,
         citation_style: v.citation_style,
@@ -131,7 +134,7 @@ export function NewProjectWizard() {
 
       if (seedFiles.length > 0) {
         const results = await Promise.allSettled(
-          seedFiles.map((file) => researchApi.upload(p.id, file, { isStyleReference: false, styleConsent: false })),
+          seedFiles.map((file) => researchApi.upload(p.id, file, { purpose: "evidence", styleConsent: false })),
         );
         const uploaded = results.filter((r) => r.status === "fulfilled").length;
         const failed = results.length - uploaded;
@@ -151,7 +154,7 @@ export function NewProjectWizard() {
 
   return (
     <PageContainer className="max-w-4xl">
-      <PageHeader eyebrow="Step 1 of the workflow" title="New Research Paper" description="Define your paper. Everything can be changed later." />
+      <PageHeader eyebrow="Step 1 of the workflow" title="New paper or thesis" description="Start without a university or publication venue." />
       <ol className="grid grid-cols-3 gap-2 sm:grid-cols-6" aria-label="Wizard progress">
         {STEPS.map((s, i) => (
           <li key={s.title}>
@@ -183,6 +186,16 @@ export function NewProjectWizard() {
           <CardContent className="space-y-5">
             {step === 0 && (
               <>
+                <Controller control={control} name="paper_type" render={({ field }) => (
+                  <SelectField id="paper_type" label="Document type" value={field.value} options={PAPER_TYPES}
+                    onChange={(type) => {
+                      if ((type === "thesis") !== thesis) {
+                        setValue("template", type === "thesis" ? "thesis" : "general");
+                        if (type !== "thesis") form.unregister("thesis_profile");
+                      }
+                      field.onChange(type);
+                    }} />
+                )} />
                 <Field id="title" label="Working title" required error={errors.title?.message}>
                   <Input {...register("title")} placeholder="e.g. Federated Learning for Privacy-Preserving Clinical NLP" />
                 </Field>
@@ -190,9 +203,11 @@ export function NewProjectWizard() {
                   <Field id="domain" label="Research domain" required error={errors.domain?.message}>
                     <Input {...register("domain")} placeholder="e.g. Machine Learning" />
                   </Field>
-                  <Field id="venue" label="Target venue" error={errors.venue?.message} hint="Conference or journal name (optional)">
+                  {thesis ? <Field id="approach" label="Research approach (optional)" error={errors.thesis_profile?.approach?.message}>
+                    <Input {...register("thesis_profile.approach")} placeholder="e.g. Archival analysis, mixed methods" />
+                  </Field> : <Field id="venue" label="Target venue" error={errors.venue?.message} hint="Conference or journal name (optional)">
                     <Input {...register("venue")} placeholder="e.g. ACL 2026" />
-                  </Field>
+                  </Field>}
                 </div>
                 <Field id="topic" label="Topic & scope" required error={errors.topic?.message} hint="A few sentences: the problem, your approach and what is new.">
                   <Textarea rows={5} {...register("topic")} />
@@ -200,7 +215,7 @@ export function NewProjectWizard() {
                 <fieldset className="space-y-2 rounded-lg border p-3">
                   <legend className="px-1 text-sm font-medium">Start from your source material (optional)</legend>
                   <p className="text-xs text-muted-foreground">
-                    Upload your paper draft (PDF/DOCX/TXT/MD) and/or paste raw text. We will attach files to the new project and prefill the first section from pasted text.
+                    Upload only research evidence here. For a full manuscript, create the project first, then choose Overview &gt; Import draft. Do not upload drafts or formatting guidelines as evidence.
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" variant="outline" onClick={() => sourceInputRef.current?.click()}>
@@ -229,31 +244,28 @@ export function NewProjectWizard() {
                       {seedFiles.map((f, i) => <li key={`${f.name}-${i}`}>{f.name}</li>)}
                     </ul>
                   )}
-                  <Field id="seed_text" label="Or paste source text" hint="Optional: this is copied into the initial section as your starting draft.">
+                  <Field id="seed_text" label="Paste an introduction" hint="Optional: this text goes into the initial section only.">
                     <Textarea id="seed_text" rows={6} value={seedText} onChange={(e) => setSeedText(e.target.value)} />
                   </Field>
                 </fieldset>
-                <Controller control={control} name="paper_type" render={({ field }) => (
-                  <SelectField id="paper_type" label="Paper type" value={field.value} onChange={field.onChange} options={PAPER_TYPES} className="sm:w-1/2" />
-                )} />
               </>
             )}
 
             {step === 1 && (
               <>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field id="target_word_count" label="Target word count" required error={errors.target_word_count?.message} hint="500 – 30,000 words">
-                    <Input type="number" min={500} max={30000} step={100} {...register("target_word_count", { valueAsNumber: true })} />
+                  <Field id="target_word_count" label="Target word count" required error={errors.target_word_count?.message} hint={`500 – ${formatNumber(wordLimit)} words${thesis ? " for the whole thesis, not one AI request or review" : ""}`}>
+                    <Input type="number" min={500} max={wordLimit} {...register("target_word_count", { valueAsNumber: true })} />
                   </Field>
                   <Controller control={control} name="citation_style" render={({ field }) => (
                     <SelectField id="citation_style" label="Citation style" value={field.value} onChange={field.onChange} options={CITATION_STYLES} />
                   )} />
                 </div>
                 <fieldset className="space-y-2">
-                  <legend className="text-sm font-medium">Venue template</legend>
+                  <legend className="text-sm font-medium">Document layout</legend>
                   {templates.isLoading && <p className="text-sm text-muted-foreground">Loading templates…</p>}
                   <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Venue template">
-                    {templates.data?.map((t) => {
+                    {templates.data?.filter((t) => (t.key === "thesis") === thesis).map((t) => {
                       const active = values.template === t.key;
                       return (
                         <button
@@ -262,7 +274,7 @@ export function NewProjectWizard() {
                           aria-checked={active}
                           key={t.key}
                           onClick={() => {
-                            setValue("template", t.key as TemplateKey, { shouldDirty: true });
+                            setValue("template", t.key, { shouldDirty: true });
                             const style = CITATION_STYLES.find((c) => c.value === t.citation_style);
                             if (style) setValue("citation_style", style.value);
                           }}
@@ -428,8 +440,8 @@ export function NewProjectWizard() {
               <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
                 <Summary label="Title">{values.title}</Summary>
                 <Summary label="Domain">{values.domain}</Summary>
-                <Summary label="Venue">{values.venue || "—"}</Summary>
-                <Summary label="Paper type">{humanize(values.paper_type)}</Summary>
+                {!thesis && <Summary label="Venue">{values.venue || "—"}</Summary>}
+                <Summary label="Document type">{humanize(values.paper_type)}</Summary>
                 <Summary label="Target length">{formatNumber(values.target_word_count)} words</Summary>
                 <Summary label="Template / style">{values.template.toUpperCase()} · {values.citation_style.toUpperCase()}</Summary>
                 <Summary label="Objectives">{values.objectives.length}</Summary>

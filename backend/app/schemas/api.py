@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CitationStyle = Literal["ieee", "apa", "acm", "springer", "elsevier"]
-TemplateKey = Literal["ieee", "acm", "springer", "elsevier", "apa"]
+TemplateKey = Literal["ieee", "acm", "springer", "elsevier", "apa", "general", "thesis"]
+PaperType = Literal["conference", "journal", "workshop", "review", "thesis_chapter", "thesis"]
 ProjectRole = Literal["owner", "editor", "reviewer", "viewer"]
 
 
@@ -162,15 +163,37 @@ class VoiceProfile(BaseModel):
     style_notes: str | None = None
 
 
+class ThesisProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    approach: str = Field("", max_length=200)
+    language: str = Field("", max_length=80)
+    institution: str = Field("", max_length=300)
+    department: str = Field("", max_length=300)
+    degree: str = Field("", max_length=200)
+    supervisors: str = Field("", max_length=500)
+    submission_date: str = Field("", max_length=80)
+
+
+def validate_project_layout(paper_type: str, template: str, target: int, profile: ThesisProfile | None) -> None:
+    if (paper_type == "thesis") != (template == "thesis"):
+        raise ValueError("The thesis layout is only for full theses and is required for them")
+    if paper_type != "thesis":
+        if target > 30_000:
+            raise ValueError("Papers and individual chapters have a 30,000-word target limit")
+        if profile is not None:
+            raise ValueError("Thesis details require a full thesis project")
+
+
 class ProjectCreate(BaseModel):
     title: str = Field(min_length=3, max_length=500)
     domain: str = Field(min_length=2, max_length=200)
     topic: str = Field(min_length=10, max_length=5000)
     venue: str | None = Field(None, max_length=300)
-    paper_type: Literal["conference", "journal", "workshop", "review", "thesis_chapter"] = "conference"
-    target_word_count: int = Field(6000, ge=500, le=30000)
+    paper_type: PaperType = "conference"
+    thesis_profile: ThesisProfile | None = None
+    target_word_count: int = Field(6000, ge=500, le=100_000)
     citation_style: CitationStyle = "ieee"
-    template: TemplateKey = "ieee"
+    template: TemplateKey = "general"
     objectives: list[str] = []
     research_questions: list[str] = []
     keywords: list[str] = []
@@ -178,14 +201,25 @@ class ProjectCreate(BaseModel):
     voice_profile: VoiceProfile | None = None
     allow_paid_models: bool = False
 
+    @model_validator(mode="after")
+    def check_layout(self):
+        if self.paper_type == "thesis" and "template" not in self.model_fields_set:
+            self.template = "thesis"
+        validate_project_layout(self.paper_type, self.template, self.target_word_count, self.thesis_profile)
+        return self
+
 
 class ProjectUpdate(BaseModel):
+    question_adoptions: dict[str, Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=dict, max_length=30)
+    plan_base: datetime | None = None
     title: str | None = Field(None, min_length=3, max_length=500)
     domain: str | None = None
     topic: str | None = None
     venue: str | None = None
-    paper_type: str | None = None
-    target_word_count: int | None = Field(None, ge=500, le=30000)
+    paper_type: PaperType | None = None
+    thesis_profile: ThesisProfile | None = None
+    target_word_count: int | None = Field(None, ge=500, le=100_000)
     citation_style: CitationStyle | None = None
     template: TemplateKey | None = None
     objectives: list[str] | None = None
@@ -215,6 +249,7 @@ class ProjectOut(ORM):
     topic: str
     venue: str | None
     paper_type: str
+    thesis_profile: ThesisProfile | None = None
     target_word_count: int
     citation_style: str
     template: str
@@ -248,6 +283,7 @@ class ProjectSummary(ORM):
 # ---------------------------------------------------------------- sections
 class SectionCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300)
+    parent_id: uuid.UUID | None = None
     key: str | None = Field(None, max_length=60)
     position: int | None = None
     guidance: str | None = None
@@ -270,6 +306,7 @@ class SectionUpdate(BaseModel):
 class SectionOut(ORM):
     id: uuid.UUID
     project_id: uuid.UUID
+    parent_id: uuid.UUID | None
     key: str
     title: str
     position: int
@@ -284,8 +321,14 @@ class SectionOut(ORM):
     updated_at: datetime
 
 
+class OutlineItem(SectionOut):
+    number: str | None
+    role: str
+
+
 class ReorderIn(BaseModel):
     section_ids: list[uuid.UUID]
+    parents: dict[uuid.UUID, uuid.UUID | None] = Field(default_factory=dict)
 
 
 class VersionOut(ORM):
@@ -302,9 +345,18 @@ class VersionOut(ORM):
 
 # ---------------------------------------------------------------- AI
 class AIWriteIn(BaseModel):
-    action: Literal["generate", "regenerate", "expand", "summarize", "improve_clarity", "refine"]
+    action: Literal["generate", "regenerate", "expand", "summarize", "improve_clarity", "refine",
+                    "brainstorm", "thesis_statement", "takeaways", "structure_notes", "paragraph",
+                    "literature_review", "introduction", "conclusion", "survey_questions"]
     instructions: str | None = Field(None, max_length=2000)
     selection: str | None = Field(None, max_length=30000)
+    survey_relevant: bool = False
+
+    @model_validator(mode="after")
+    def check_survey(self):
+        if self.action == "survey_questions" and not self.survey_relevant:
+            raise ValueError("Confirm that this study uses a survey before requesting questions")
+        return self
 
 
 class RefineIn(BaseModel):
@@ -325,6 +377,21 @@ class AnalyzeIn(BaseModel):
 
 
 # ---------------------------------------------------------------- runs
+class OutlineApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plan_fields: list[Literal["problem_statement", "objectives", "research_questions", "keywords"]] = []
+    guidance_keys: list[str] = []
+    additions: dict[str, str] = {}
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if not (self.plan_fields or self.guidance_keys or self.additions):
+            raise ValueError("Select at least one proposed change")
+        if any(not title.strip() or len(title) > 300 or "\x00" in title for title in self.additions.values()):
+            raise ValueError("Each new section needs a title of up to 300 characters")
+        return self
+
+
 class RunCreate(BaseModel):
     workflow: Literal["discovery", "outline", "review", "verify_references"]
     params: dict[str, Any] = {}
@@ -347,9 +414,34 @@ class RunOut(ORM):
 
 
 # ---------------------------------------------------------------- sources & documents
-class SearchIn(BaseModel):
-    query: str = Field(min_length=3, max_length=300)
+class SearchScope(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    library_only: bool = False
+    year_from: int | None = Field(None, ge=1000, le=9999, strict=True)
+    year_to: int | None = Field(None, ge=1000, le=9999, strict=True)
     providers: list[Literal["openalex", "crossref", "semantic_scholar", "arxiv", "pubmed"]] | None = None
+
+    @model_validator(mode="after")
+    def check_scope(self):
+        if self.year_from and self.year_to and self.year_from > self.year_to:
+            raise ValueError("Start year must not exceed end year")
+        if self.library_only and self.providers:
+            raise ValueError("Library-only searches cannot use external providers")
+        if not self.library_only and self.providers == []:
+            raise ValueError("Choose a provider or search the project library only")
+        if self.providers and len(set(self.providers)) != len(self.providers):
+            raise ValueError("Choose each provider only once")
+        return self
+
+
+class DiscoveryInputs(SearchScope):
+    queries: list[Annotated[str, Field(min_length=3, max_length=300)]] = Field(default_factory=list, max_length=8)
+    per_provider: int = Field(6, ge=1, le=25, strict=True)
+    max_analyze: int = Field(12, ge=1, le=40, strict=True)
+
+
+class SearchIn(SearchScope):
+    query: str = Field(min_length=3, max_length=300)
     limit: int = Field(8, ge=1, le=25)
 
 
@@ -396,7 +488,40 @@ class SourceOut(ORM):
     created_at: datetime
 
 
+DocumentPurpose = Literal["evidence", "notes", "guidelines", "draft", "style"]
+
+
+class RuleValue(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    name: str = Field(min_length=1, max_length=60)
+    value: str = Field(min_length=1, max_length=200)
+
+
+class RuleCandidate(RuleValue):
+    page: int = Field(ge=1)
+    passage: str = Field(min_length=1, max_length=380)
+
+
+class ConfirmedRule(RuleCandidate):
+    document_id: uuid.UUID
+
+
+class OutlineInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+    confirmed_rules: list[ConfirmedRule] = Field(default_factory=list, max_length=20)
+    manual_rules: list[RuleValue] = Field(default_factory=list, max_length=20)
+
+
+class OutlineData(BaseModel):
+    candidates: list[RuleCandidate] = []
+    warnings: list[str] = []
+
+
 class DocumentOut(ORM):
+    purpose: DocumentPurpose
+    imported_at: datetime | None
+    outline_data: OutlineData | None
     id: uuid.UUID
     source_id: uuid.UUID | None
     filename: str
@@ -410,7 +535,36 @@ class DocumentOut(ORM):
     created_at: datetime
 
 
+class DraftSection(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=300, pattern=r"^[^\x00]+$")
+    level: int = Field(ge=1, le=9)
+    text: str = Field(max_length=2_000_000, pattern=r"^[^\x00]*$")
+
+
+class DraftImport(BaseModel):
+    sections: list[DraftSection] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_import(self):
+        if sum(len(s.text) for s in self.sections) > 2_000_000:
+            raise ValueError("Import up to 2,000,000 characters at a time")
+        previous = 0
+        for section in self.sections:
+            if section.level > previous + 1:
+                raise ValueError("Start at level 1 and do not skip heading levels")
+            previous = section.level
+        return self
+
+
+class DraftPreview(DraftImport):
+    warnings: list[str]
+    citations: list[str]
+    figures: list[str]
+
+
 class GapUpdate(BaseModel):
+    gap_id: uuid.UUID | None = None
     author_validated: bool | None = None
     status: Literal["hypothesis", "accepted", "rejected"] | None = None
     notes: str | None = None
@@ -537,6 +691,7 @@ class ExportOut(ORM):
     id: uuid.UUID
     format: str
     template: str
+    package_revision: str | None
     status: str
     filename: str | None
     error: str | None
