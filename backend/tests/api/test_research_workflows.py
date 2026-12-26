@@ -4,6 +4,8 @@ import json
 import httpx
 from docx import Document
 
+from app.core.config import settings
+from app.services.academic.search import default_providers_for, fetch_by_doi, search_openalex
 from tests import conftest
 from tests.conftest import DOI_A, DOI_B, PROJECT, hdr, register
 
@@ -27,6 +29,26 @@ async def test_search_returns_real_metadata_shapes(client, auth, project):
     dois = {x["doi"] for x in results}
     assert DOI_A in dois and DOI_B in dois
     assert all(x["title"] for x in results)
+
+
+async def test_openalex_key_scoped_to_search_and_doi_fallback(http_mock, monkeypatch):
+    monkeypatch.setattr(settings, "openalex_api_key", "test-openalex")
+    monkeypatch.setattr(settings, "semantic_scholar_api_key", None)
+    assert "semantic_scholar" not in default_providers_for("History")
+    assert (await search_openalex("retrieval"))[0].doi == DOI_B
+    assert (await fetch_by_doi(DOI_B)).doi == DOI_B
+    requests = [call.request for call in http_mock.calls]
+    assert [r.url.host for r in requests] == ["api.openalex.org", "api.crossref.org", "api.openalex.org"]
+    for request in requests:
+        assert "test-openalex" not in str(request.url)
+        expected = "Bearer test-openalex" if request.url.host == "api.openalex.org" else None
+        assert request.headers.get("Authorization") == expected
+
+    monkeypatch.setattr(settings, "openalex_api_key", "")
+    monkeypatch.setattr(settings, "semantic_scholar_api_key", "test-semantic")
+    assert "semantic_scholar" in default_providers_for("History")
+    await search_openalex("retrieval")
+    assert "Authorization" not in http_mock.calls[-1].request.headers
 
 
 async def test_provider_date_parameters_and_normalized_year_check(client, auth, project, http_mock):

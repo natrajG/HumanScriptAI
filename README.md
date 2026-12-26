@@ -122,6 +122,7 @@ Start with the [step-by-step API key and production setup guide](docs/API_KEYS.m
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | empty | enable Razorpay checkout/order verification |
 | `APP_BASE_URL` | `http://localhost:8580` | browser redirect base for OAuth callbacks |
 | `CONTACT_EMAIL` | — | polite-pool identification for Crossref/OpenAlex |
+| `OPENALEX_API_KEY` | empty | authenticated OpenAlex literature search and DOI fallback |
 | `SEMANTIC_SCHOLAR_API_KEY` | empty | higher Semantic Scholar rate limits |
 
 Keep secrets on the server. Public identifiers such as the Razorpay checkout key ID and Google OAuth client ID are not secrets.

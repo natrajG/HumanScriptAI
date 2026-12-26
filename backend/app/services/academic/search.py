@@ -123,6 +123,11 @@ async def search_crossref(query: str, limit: int = 10, year_from: int | None = N
         return [_crossref_record(i) for i in r.json()["message"]["items"] if i.get("title")]
 
 
+def _openalex_headers() -> dict[str, str]:
+    key = (settings.openalex_api_key or "").strip()
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 def _openalex_record(w: dict) -> PaperRecord:
     loc = w.get("primary_location") or {}
     src = loc.get("source") or {}
@@ -151,7 +156,7 @@ async def search_openalex(query: str, limit: int = 10, year_from: int | None = N
     if year_to:
         dates.append(f"to_publication_date:{year_to}-12-31")
     async with _client() as c:
-        r = await c.get("https://api.openalex.org/works", params={
+        r = await c.get("https://api.openalex.org/works", headers=_openalex_headers(), params={
             "search": query, "per-page": limit, "mailto": settings.contact_email,
             **({"filter": ",".join(dates)} if dates else {}),
         })
@@ -263,7 +268,9 @@ SEARCHERS = {
 
 def default_providers_for(domain: str) -> list[str]:
     d = domain.lower()
-    providers = ["openalex", "crossref", "semantic_scholar"]
+    providers = ["openalex", "crossref"]
+    if settings.semantic_scholar_api_key:
+        providers.append("semantic_scholar")
     if any(k in d for k in ("medic", "health", "bio", "clinic", "pharma", "neuro", "genom")):
         providers.append("pubmed")
     if any(k in d for k in ("comput", "software", "ai", "machine", "data", "physics", "math", "engineer", "network")):
@@ -348,7 +355,7 @@ async def fetch_by_doi(doi: str) -> PaperRecord | None:
         except httpx.HTTPError as e:
             log.warning("crossref_doi_failed", doi=doi, error=str(e))
         try:
-            r = await c.get(f"https://api.openalex.org/works/doi:{doi}")
+            r = await c.get(f"https://api.openalex.org/works/doi:{doi}", headers=_openalex_headers())
             if r.status_code == 200:
                 return _openalex_record(r.json())
         except httpx.HTTPError as e:

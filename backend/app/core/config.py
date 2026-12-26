@@ -92,6 +92,7 @@ class Settings(BaseSettings):
 
     # Academic APIs
     contact_email: str = "research@humanscriptai.local"
+    openalex_api_key: str | None = Field(default=None, repr=False)
     semantic_scholar_api_key: str | None = None
     academic_http_timeout_s: float = 20.0
 

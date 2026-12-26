@@ -7,7 +7,7 @@ For the operator of `https://humanscriptai.interviewassistant.in`. Researchers d
 | Feature | What you need |
 |---|---|
 | Password reset email | SMTP credentials and a verified sender. Choose one provider, such as Resend or SendGrid. |
-| Literature search | A monitored `CONTACT_EMAIL`. Request a Semantic Scholar key for authenticated access. |
+| Literature search | A monitored `CONTACT_EMAIL` and an [OpenAlex key](https://openalex.org/settings/api-key). Semantic Scholar uses a separate optional key. |
 | Rewrite My Paper | OpenAI **or** Groq with model access, remaining provider capacity and eligible app quota. Both give more review options. |
 | Thesis AI planning, source chat, drafting and review | Reachable Ollama models or a supported cloud model allowed by routing, project settings and quota. |
 | Embedding documents for retrieval | Reachable Ollama embedding model or the OpenAI embedding fallback. Groq alone does not provide this fallback. |
@@ -80,7 +80,13 @@ See [Resend SMTP settings](https://resend.com/docs/send-with-smtp).
 
 4. Another SMTP provider can supply its own host, username and password. Port 587 uses STARTTLS with the settings above; port 465 uses implicit TLS. See [SendGrid SMTP instructions](https://www.twilio.com/docs/sendgrid/for-developers/sending-email/integrating-with-the-smtp-api).
 
-### Literature: Semantic Scholar and contact email
+### Literature: OpenAlex
+
+1. Sign in to [OpenAlex](https://openalex.org/), verify your email, and copy the key from [Settings → API key](https://openalex.org/settings/api-key).
+2. Set `OPENALEX_API_KEY='<your key>'` in the server `.env`. Enter just the key, without `Bearer`. Set `CONTACT_EMAIL` to a monitored address. Apply section 4 to both API and worker.
+3. In **Literature → Search**, select only OpenAlex and search a public topic. Check provider status. The backend uses [bearer authentication](https://help.openalex.org/api/authentication/) for searches and DOI lookups when Crossref cannot resolve a DOI. Without a key, OpenAlex requests use anonymous access with a shared budget.
+
+### Literature: optional Semantic Scholar
 
 1. Open [Semantic Scholar Academic Graph API](https://www.semanticscholar.org/product/api#api-key) and select **Request an API Key**.
 2. Provide your organization, website, contact, intended use, endpoints and estimated volume as requested. Describe the actual hosted product and confirm its permitted use. Submit and wait for approval.
@@ -91,7 +97,7 @@ See [Resend SMTP settings](https://resend.com/docs/send-with-smtp).
    SEMANTIC_SCHOLAR_API_KEY='<approved key>'
    ```
 
-4. Crossref and OpenAlex search use contact information. arXiv and PubMed use public endpoints. No separate key fields are wired for these four in this release. [OpenAlex offers API keys](https://help.openalex.org/api/authentication/), but adding `OPENALEX_API_KEY` alone has no effect here. Public endpoints may throttle or refuse requests. Library-only search avoids index calls, not necessarily AI processing.
+4. When no provider list is supplied, the backend includes Semantic Scholar only when its key is set. Explicit provider selections still work independently. Crossref, arXiv and PubMed do not need separate keys here. Library-only search avoids index calls, not necessarily AI processing.
 
 ### OpenAI
 
@@ -167,7 +173,7 @@ Readiness checks the database and Redis, **not** vendor accounts. Test each chan
 | Service | Check |
 |---|---|
 | SMTP | Request a password reset for a controlled account. Confirm actual inbox delivery and the correct site link. |
-| Literature | Search a public topic with Semantic Scholar selected. Inspect provider status, not just combined results. |
+| Literature | Search a public topic with each configured provider selected individually. Inspect provider status, not just combined results. |
 | AI | Check Settings and run a small approved project task or rewrite. Confirm the actual provider in usage logs. Paid calls may incur fees. |
 | Google | Confirm Google is enabled, then complete sign-in in a private browser window. |
 | Razorpay | Verify the mode in the merchant dashboard. Exercise test payments only in staging. |
