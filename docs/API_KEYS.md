@@ -98,6 +98,7 @@ See [Resend SMTP settings](https://resend.com/docs/send-with-smtp).
    ```
 
 4. When no provider list is supplied, the backend includes Semantic Scholar only when its key is set. Explicit provider selections still work independently. Crossref, arXiv and PubMed do not need separate keys here. Library-only search avoids index calls, not necessarily AI processing.
+5. After applying section 4, open **Literature → Search** and select **Semantic Scholar** explicitly. Try a public search with a year range and check the returned titles and years. The app sends the key in `x-api-key` to the paper search endpoint only. HTTP 429 means the service is rate-limiting requests. Wait before retrying; results from another selected provider do not prove Semantic Scholar succeeded.
 
 ### OpenAI
 

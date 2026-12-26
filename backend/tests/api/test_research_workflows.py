@@ -51,6 +51,24 @@ async def test_openalex_key_scoped_to_search_and_doi_fallback(http_mock, monkeyp
     assert "Authorization" not in http_mock.calls[-1].request.headers
 
 
+async def test_semantic_scholar_key_and_rate_limit(client, auth, project, http_mock, monkeypatch):
+    monkeypatch.setattr(settings, "semantic_scholar_api_key", "test-semantic")
+    endpoint = "https://api.semanticscholar.org/graph/v1/paper/search"
+    http_mock.get(endpoint).mock(return_value=httpx.Response(429))
+    response = await client.post(f"{API}/projects/{project['id']}/search", headers=auth, json={
+        "query": "urban tree canopy", "providers": ["semantic_scholar", "openalex"],
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert "semantic_scholar" in data["errors"]
+    assert [record["doi"] for record in data["records"]] == [DOI_B]
+    assert "test-semantic" not in response.text
+    requests = {call.request.url.host: call.request for call in http_mock.calls}
+    assert requests["api.semanticscholar.org"].headers["x-api-key"] == "test-semantic"
+    assert "x-api-key" not in requests["api.openalex.org"].headers
+    assert all("test-semantic" not in str(request.url) for request in requests.values())
+
+
 async def test_provider_date_parameters_and_normalized_year_check(client, auth, project, http_mock):
     result = (await client.post(f"{API}/projects/{project['id']}/search", headers=auth, json={
         "query": "retrieval", "year_from": 2022, "year_to": 2022,
