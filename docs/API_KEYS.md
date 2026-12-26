@@ -6,7 +6,7 @@ For the operator of `https://humanscriptai.interviewassistant.in`. Researchers d
 
 | Feature | What you need |
 |---|---|
-| Password resets and notification email | SMTP credentials and a verified sender. Set this up first if mail is not configured. |
+| Password reset email | SMTP credentials and a verified sender. Choose one provider, such as Resend or SendGrid. |
 | Literature search | A monitored `CONTACT_EMAIL`. Request a Semantic Scholar key for authenticated access. |
 | Rewrite My Paper | OpenAI **or** Groq with model access, remaining provider capacity and eligible app quota. Both give more review options. |
 | Thesis AI planning, source chat, drafting and review | Reachable Ollama models or a supported cloud model allowed by routing, project settings and quota. |
@@ -42,11 +42,32 @@ Keep working credentials. Presence does not establish billing, model access, pay
 
 ## 3. Obtain only the credentials you need
 
-### Email: SendGrid example
+### Email: Resend SMTP
+
+1. In [Resend Domains](https://resend.com/domains), add your sending domain, publish the requested DNS records and wait for verification.
+2. In [API Keys](https://resend.com/api-keys), create a sending-only key for that domain, or reuse an authorized key already stored in the server `.env`.
+3. Use the following settings. Keep the key definition **before** `SMTP_PASSWORD` so Docker Compose expands the reference. The username is literally `resend`. Do not duplicate existing entries.
+
+   ```dotenv
+   RESEND_API_KEY='<Resend sending key>'
+   MAIL_FROM='<address on the verified domain>'
+   SMTP_HOST=smtp.resend.com
+   SMTP_PORT=587
+   SMTP_USE_TLS=true
+   SMTP_USER=resend
+   SMTP_PASSWORD=${RESEND_API_KEY}
+   ```
+
+4. Apply section 4. The app reads `SMTP_PASSWORD`, not `RESEND_API_KEY` directly. `FEEDBACK_NOTIFY_EMAIL` is not used by password resets and does not enable feedback notifications. No SendGrid account is needed.
+5. [Resend test addresses](https://resend.com/docs/dashboard/emails/send-test-emails) simulate delivery. SMTP acceptance is not proof of inbox delivery. For the final check, request a reset for a controlled registered account and confirm receipt. Never forward reset links.
+
+See [Resend SMTP settings](https://resend.com/docs/send-with-smtp).
+
+### Email alternative: SendGrid
 
 1. Create an account at [SendGrid](https://app.sendgrid.com/). In **Settings → Sender Authentication**, authenticate your sending domain using the requested DNS records, or verify a single sender for testing.
 2. Open [Settings → API Keys](https://app.sendgrid.com/settings/api_keys). Choose **Create API Key**, name it for this deployment, choose restricted access and grant **Mail Send**. Create and securely copy the key.
-3. Set the following in the server `.env`. `apikey` is the literal username. Use your verified address and a real, monitored feedback inbox.
+3. Set the following in the server `.env`. `apikey` is the literal username. Use your verified address.
 
    ```dotenv
    SMTP_HOST=smtp.sendgrid.net
@@ -55,7 +76,6 @@ Keep working credentials. Presence does not establish billing, model access, pay
    SMTP_USER=apikey
    SMTP_PASSWORD='<SendGrid API key>'
    MAIL_FROM='<verified sender email>'
-   FEEDBACK_NOTIFY_EMAIL='<feedback recipient email>'
    ```
 
 4. Another SMTP provider can supply its own host, username and password. Port 587 uses STARTTLS with the settings above; port 465 uses implicit TLS. See [SendGrid SMTP instructions](https://www.twilio.com/docs/sendgrid/for-developers/sending-email/integrating-with-the-smtp-api).

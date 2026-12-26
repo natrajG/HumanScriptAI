@@ -1,3 +1,7 @@
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from app.core.config import settings
 from tests.conftest import hdr, register
 
 API = "/api/v1"
@@ -13,6 +17,36 @@ async def test_register_login_me(client):
     assert bad.status_code == 401
     ok = await client.post(f"{API}/auth/login", json={"email": "a@example.org", "password": "Sup3rSecret!pw"})
     assert ok.status_code == 200 and ok.json()["access_token"]
+
+
+async def test_password_reset_over_smtp(client, monkeypatch):
+    address = "researcher@example.org"
+    await register(client, address)
+    monkeypatch.setattr(settings, "smtp_host", "smtp.resend.com")
+    monkeypatch.setattr(settings, "smtp_port", 587)
+    monkeypatch.setattr(settings, "smtp_use_tls", True)
+    monkeypatch.setattr(settings, "smtp_user", "resend")
+    monkeypatch.setattr(settings, "smtp_password", "test-only")
+    monkeypatch.setattr(settings, "mail_from", "support@example.org")
+    with patch("app.services.email.smtplib.SMTP") as connect:
+        smtp = connect.return_value.__enter__.return_value
+        path = f"{API}/auth/forgot-password"
+        unknown = await client.post(path, json={"email": "unknown@example.org"})
+        connect.assert_not_called()
+        known = await client.post(path, json={"email": address})
+        assert known.status_code == unknown.status_code == 200
+        assert known.json() == unknown.json()
+        connect.assert_called_once_with("smtp.resend.com", 587, timeout=15)
+        smtp.starttls.assert_called_once()
+        smtp.login.assert_called_once_with("resend", "test-only")
+        smtp.send_message.assert_called_once()
+        message = smtp.send_message.call_args.args[0]
+    assert message["To"] == address and message["From"] == "support@example.org"
+    link = next(line for line in message.get_content().splitlines() if "/reset-password?" in line)
+    assert link.startswith(f"{settings.app_base_url.rstrip('/')}/reset-password?token=")
+    token = parse_qs(urlsplit(link).query)["token"][0]
+    reset = await client.post(f"{API}/auth/reset-password", json={"token": token, "new_password": "Changed1!passw"})
+    assert reset.status_code == 200
 
 
 async def test_weak_password_rejected(client):
