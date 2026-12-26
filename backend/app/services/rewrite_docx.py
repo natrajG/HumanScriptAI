@@ -1,6 +1,7 @@
 """Convert validated Word content into the same ordered blocks used by PDF rewrites."""
 
 import base64
+import re
 from io import BytesIO
 
 from docx import Document
@@ -63,5 +64,26 @@ def word_layout(data: bytes) -> list[dict]:
             raise InvalidDocument("Custom Word numbering requires PDF upload to preserve the markers.")
         elif text.lower().rstrip(":") in ("references", "bibliography"):
             kind = "h1"
+        elif re.fullmatch(r"[^=\n]{1,45}[=≤≥].*\(\d+[a-z]?\)", text):
+            # A numbered display equation is layout, not prose for the writer.
+            kind = "p"
+        elif re.match(r"^(?:Fig\.|Figure|Table)\s+\d+[.:]\s", text):
+            kind = "caption"
+        elif style == "Normal" and block.runs and all(r.bold for r in block.runs if r.text.strip()):
+            if re.fullmatch(r"\d+\.\d+\.?\s+[A-Z].{1,100}", text) and not text.endswith("."):
+                kind = "h2"
+            elif re.fullmatch(r"(?:Abstract|Highlights|Declaration of (?:Generative AI Use|Competing Interest))",
+                              text, re.I) or (re.fullmatch(r"\d+\.\s+[A-Z].{1,90}", text) and not text.endswith(".")):
+                kind = "h1"
         blocks.append({"kind": kind, "text": text})
+    if blocks and blocks[0]["kind"] == "paragraph":
+        for i, item in enumerate(blocks[:7]):
+            if item["kind"] == "h1" and item["text"].casefold() in {"abstract", "highlights"}:
+                if i >= 2 and any(b["text"].upper().startswith("ORCID:") for b in blocks[1:i]):
+                    blocks[0]["kind"] = "title"
+                    for author in blocks[1:i]:
+                        author["kind"] = "author"
+                break
+            if item["kind"] != "paragraph":
+                break
     return blocks

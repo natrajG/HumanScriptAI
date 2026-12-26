@@ -41,6 +41,29 @@ async def test_pasted_editorial_job(client, fake_llm):
     assert (await client.get(link + "/download?format=txt", headers=h)).text.count("3 mg [2]") == 1
 
 
+def test_bold_word_headings_and_display_content():
+    from app.services.rewrite_docx import word_layout
+
+    doc = Document()
+    doc.add_paragraph("1. Introduction").runs[0].bold = True
+    p = doc.add_paragraph("Important: ")
+    p.runs[0].bold = True
+    p.add_run("We measured 12 mg [1].")
+    doc.add_paragraph("1.1 Sample mass").runs[0].bold = True
+    doc.add_paragraph("M = a + b (1)")
+    doc.add_paragraph("Fig. 1. Mass").runs[0].bold = True
+    doc.add_paragraph("The mass was stable.")
+    doc.add_paragraph("References")
+    doc.add_paragraph("[1] Sample, 2020.")
+    buf = BytesIO()
+    doc.save(buf)
+    paper = parse_layout(word_layout(buf.getvalue()))
+    assert [s.heading for s in paper.sections] == ["1. Introduction", "1.1 Sample mass", "References"]
+    assert paper.sections[0].paragraphs == ["Important: We measured 12 mg [1]."]
+    assert [b["text"] for b in paper.layout if b["kind"] == "p"] == ["M = a + b (1)", "Fig. 1. Mass"]
+    assert paper.sections[-1].verbatim
+
+
 async def test_word_layout_roundtrip(client):
     h = await register(client)
     doc = Document()

@@ -279,6 +279,36 @@ def analyze(title: str, text: str) -> dict:
     }
 
 
+def change_report(sections: list[dict]) -> dict | None:
+    """Compare the current editable text, including fallbacks, not superseded chunk drafts."""
+    editable = [s for s in sections if not s["verbatim"]]
+    if not editable:
+        return None
+
+    def pairs(text: str) -> Counter:
+        tokens = re.findall(r"[^\W\d_]+", _CITATION.sub(" ", text).casefold())
+        return Counter(zip(tokens, tokens[1:], strict=False))
+
+    unchanged, limited = [], []
+    total = shared = 0
+    for section in editable:
+        original, draft = section["original"], section["rewritten"]
+        source_pairs = pairs(original)
+        draft_pairs = pairs(draft)
+        n = max(source_pairs.total(), draft_pairs.total())
+        matches = (source_pairs & draft_pairs).total()
+        total += n
+        shared += matches
+        if original.split() == draft.split():
+            unchanged.append(section["index"])
+        elif n >= 29 and matches >= 0.9 * n:
+            limited.append(section["index"])
+    return {
+        "unchanged": unchanged, "limited": limited,
+        "mostly_unchanged": len(unchanged) == len(editable) or (total >= 29 and shared >= 0.9 * total),
+    }
+
+
 def structural_plan(text: str, mode: str) -> list[str]:
     """Select only the structural operations justified by this passage."""
     if mode == "light":

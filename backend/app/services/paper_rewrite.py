@@ -264,6 +264,10 @@ def parse_layout(items: list[dict]) -> ParsedPaper:
                 keep = bool(_KEEP_VERBATIM.match(re.sub(r"^[\dIVX.]+\s+", "", heading)))
             paper.layout.append(item)
             continue
+        if item["kind"] == "author":
+            paper.author_lines.append(item["text"])
+            paper.layout.append(item)
+            continue
         if item["kind"] == "line":
             text = item["text"].strip()
             lead = _INLINE_LEAD.match(text)
@@ -450,6 +454,8 @@ def public_job(job: dict) -> dict:
                 assessment = section["assessment"]
                 counts[assessment.get("status", "unavailable")] += 1
         out["coverage"] = {key: counts[key] for key in ("assessed", "retained", "unavailable")}
+        if job["status"] == "done":
+            out["changes"] = editorial.change_report(job["sections"])
     out["word_count"] = sum(len(s["original"].split()) for s in job["sections"])
     return out
 

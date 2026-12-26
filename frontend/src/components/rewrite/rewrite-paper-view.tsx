@@ -245,7 +245,9 @@ function DownloadBar({ job }: { job: RewriteJob }) {
         <div className="mr-auto">
           <div className="flex items-center gap-2 font-medium">
             {done ? <CheckCircle2 className="h-4 w-4 text-success" /> : <Loader2 className="h-4 w-4 animate-spin" />}
-            {done ? (job.sections.some(s => s.kept_original) ? "3. Review unchanged passages before downloading" : "3. Your rewritten paper is ready") : "Download (available when rewriting finishes)"}
+            {done ? (job.changes?.mostly_unchanged || job.sections.some(s => s.kept_original)
+              ? "3. Review unchanged passages before downloading" : "3. Your rewritten paper is ready")
+              : "Download (available when rewriting finishes)"}
           </div>
           <div className="text-xs text-muted-foreground">Includes title, authors, all sections and your original references.</div>
         </div>
@@ -467,6 +469,10 @@ function SectionCompare({ job, section }: { job: RewriteJob; section: RewriteSec
           <>
             {section.kept_original ? (
               <Badge variant="outline">{section.original === rewritten ? "Original retained" : "Partly rewritten"}</Badge>
+            ) : job.changes?.unchanged.includes(section.index) ? (
+              <Badge variant="outline">Unchanged</Badge>
+            ) : job.changes?.limited.includes(section.index) ? (
+              <Badge variant="outline">Limited wording changes</Badge>
             ) : (
               <Badge variant="success">Rewritten{section.edited ? " · edited" : section.auto_revised ? " · revised after review" : ""}</Badge>
             )}
@@ -605,7 +611,7 @@ function JobView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
         <CardContent className="space-y-2">
           <div className="flex items-center justify-between text-sm">
             <span role="status" className="font-medium">
-              {isRewriteFinished(job) ? "2. Rewriting complete" :
+              {isRewriteFinished(job) ? (job.changes?.mostly_unchanged ? "2. Most wording is unchanged" : "2. Rewriting complete") :
                job.status !== "error" && job.stage ? `2. ${stages[job.stage]}…` :
                job.status === "validating" ? "2. Reviewing and refining the draft…" :
                job.status === "error" ? "Rewriting failed" :
@@ -624,6 +630,12 @@ function JobView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
         </CardContent>
       </Card>
 
+      {job.changes && (
+        <p className="text-sm">
+          Editable sections: {job.changes.unchanged.length} unchanged · {job.changes.limited.length} with limited wording changes.
+          {" "}This compares wording, not authorship or writing quality.
+        </p>
+      )}
       <DownloadBar job={job} />
       {job.coverage && <p className="text-sm">Editable sections: {job.coverage.assessed} independently assessed
         {" · "}{job.coverage.retained} fully or partly retained

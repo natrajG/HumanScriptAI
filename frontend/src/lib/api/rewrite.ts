@@ -82,6 +82,7 @@ export interface RewriteJob {
   unpriced_models?: string[];
   fallback_writers?: string[];
   coverage?: { assessed: number; retained: number; unavailable: number };
+  changes?: { unchanged: number[]; limited: number[]; mostly_unchanged: boolean } | null;
   id: string;
   filename: string;
   mode: Intensity;

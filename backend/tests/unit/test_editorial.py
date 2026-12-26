@@ -4,12 +4,24 @@ from app.services.editorial import (
     academic_style,
     analyze,
     capture,
+    change_report,
     evidence_issues,
     language_edit,
     prepare,
     select_profile,
     structural_plan,
 )
+
+
+def test_change_report_compares_current_draft_without_references():
+    source = "The samples remained stable during the experiment. " * 6
+    section = {"index": 0, "original": source, "rewritten": source, "verbatim": False}
+    sections = [section, {**section, "index": 1, "verbatim": True}]
+    assert change_report(sections)["unchanged"] == [0]
+    section["rewritten"] = source.replace("stable", "intact", 1)
+    assert change_report(sections) == {"unchanged": [], "limited": [0], "mostly_unchanged": True}
+    section["rewritten"] = "We observed no change in the samples throughout the experiment. " * 6
+    assert not change_report(sections)["mostly_unchanged"]
 
 
 @pytest.mark.parametrize(("source", "draft", "issue"), [
